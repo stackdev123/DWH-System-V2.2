@@ -34,6 +34,7 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
     return d.toISOString().split('T')[0];
   });
   const [endDate, setEndDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [dateLimitNotice, setDateLimitNotice] = useState<string | null>(null);
 
   const [selectedProductId, setSelectedProductId] = useState<string>('');
 
@@ -46,8 +47,19 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
   const [isVerifying, setIsVerifying] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [editForm, setEditForm] = useState({ qty: 0, note: '', recipient: '' });
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const isSuperAdmin = currentUser.role === 'SuperAdmin';
+
+  const handleManualRefresh = async () => {
+    if (!onRefresh || isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const handleDownloadImage = async (ref: React.RefObject<HTMLDivElement>, filename: string) => {
     if (!ref.current) return;
@@ -102,8 +114,63 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
     }
   };
 
-  const filterStartTs = useMemo(() => new Date(startDate).setHours(0, 0, 0, 0), [startDate]);
-  const filterEndTs = useMemo(() => new Date(endDate).setHours(23, 59, 59, 999), [endDate]);
+  const bukuMutasiEndDate = useMemo(() => {
+    if (endDate) return endDate;
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }, [endDate]);
+
+  const minBukuMutasiDate = useMemo(() => {
+    const parts = bukuMutasiEndDate.split('-').map(Number);
+    const refDate = parts.length === 3 && parts[0] && parts[1] && parts[2]
+      ? new Date(parts[0], parts[1] - 1, parts[2])
+      : new Date();
+    const targetYear = refDate.getMonth() === 0 ? refDate.getFullYear() - 1 : refDate.getFullYear();
+    const targetMonth = refDate.getMonth() === 0 ? 11 : refDate.getMonth() - 1;
+    const lastDayOfTargetMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+    const safeDay = Math.min(refDate.getDate(), lastDayOfTargetMonth);
+    const d = new Date(targetYear, targetMonth, safeDay);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }, [bukuMutasiEndDate]);
+
+  const bukuMutasiStartDate = useMemo(() => {
+    if (!startDate || startDate < minBukuMutasiDate || startDate > bukuMutasiEndDate) {
+      return minBukuMutasiDate;
+    }
+    return startDate;
+  }, [startDate, minBukuMutasiDate, bukuMutasiEndDate]);
+
+  const filterStartTs = useMemo(() => {
+    if (!startDate) return 0;
+    const [y, m, d] = startDate.split('-').map(Number);
+    if (!y || !m || !d) return new Date(startDate).setHours(0, 0, 0, 0);
+    return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+  }, [startDate]);
+
+  const filterEndTs = useMemo(() => {
+    if (!endDate) return Infinity;
+    const [y, m, d] = endDate.split('-').map(Number);
+    if (!y || !m || !d) return new Date(endDate).setHours(23, 59, 59, 999);
+    return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+  }, [endDate]);
+
+  const bukuMutasiStartTs = useMemo(() => {
+    const [y, m, d] = bukuMutasiStartDate.split('-').map(Number);
+    if (!y || !m || !d) return new Date(bukuMutasiStartDate).setHours(0, 0, 0, 0);
+    return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+  }, [bukuMutasiStartDate]);
+
+  const bukuMutasiEndTs = useMemo(() => {
+    const [y, m, d] = bukuMutasiEndDate.split('-').map(Number);
+    if (!y || !m || !d) return new Date(bukuMutasiEndDate).setHours(23, 59, 59, 999);
+    return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+  }, [bukuMutasiEndDate]);
 
   const stockMap = useMemo(() => {
     const map = new Map<string, StockItem>();
@@ -189,7 +256,7 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
 
         return { code: prod.id, name: prod.name, uom: prod.unit, openingStock, inRange: inRangeIn, outRange: inRangeOut, stockEnd };
       });
-  }, [activeTab, products, logs, productNameToIdMap, filterStartTs, filterEndTs]);
+  }, [activeTab, products, logs, productNameToIdMap, filterStartTs, filterEndTs, searchTerm]);
 
   const formatDateTimeFull = (ts: any) => {
     if (!ts) return "-";
@@ -258,12 +325,12 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
         (l.stockItemId && String(l.stockItemId).toLowerCase().includes(search)) ||
         (l.recipient && String(l.recipient).toLowerCase().includes(search)) ||
         (l.user && String(l.user).toLowerCase().includes(search));
-      const matchDate = l.timestamp >= filterStartTs && l.timestamp <= filterEndTs;
+      const matchDate = l.timestamp >= bukuMutasiStartTs && l.timestamp <= bukuMutasiEndTs;
       const matchType = typeFilter === 'ALL' || String(l.type || '').trim().toUpperCase() === typeFilter;
       return matchSearch && matchDate && matchType;
     });
     return result.sort((a, b) => b.timestamp - a.timestamp);
-  }, [logs, searchTerm, filterStartTs, filterEndTs, typeFilter, products]);
+  }, [logs, searchTerm, bukuMutasiStartTs, bukuMutasiEndTs, typeFilter, products]);
 
   const downloadRekapExcel = () => {
     const data = reportData.map(r => ({
@@ -304,7 +371,7 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Buku Mutasi");
-    XLSX.writeFile(wb, `Buku_Mutasi_${startDate}_ke_${endDate}.xlsx`);
+    XLSX.writeFile(wb, `Buku_Mutasi_${bukuMutasiStartDate}_ke_${bukuMutasiEndDate}.xlsx`);
   };
 
   const handleDownloadPDF = () => {
@@ -595,16 +662,71 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
 
       {/* VISIBLE UI */}
       <div className="bg-white p-1 rounded-2xl border border-slate-200 shadow-sm flex overflow-x-auto no-scrollbar">
-        <button onClick={() => setActiveTab('all')} className={`flex-1 min-w-[100px] px-4 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all ${activeTab === 'all' ? 'bg-red-600 text-white' : 'text-slate-400'}`}>Buku Mutasi</button>
-        <button onClick={() => setActiveTab('stockCard')} className={`flex-1 min-w-[100px] px-4 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all ${activeTab === 'stockCard' ? 'bg-red-600 text-white' : 'text-slate-400'}`}>Kartu Stok</button>
-        <button onClick={() => setActiveTab('report')} className={`flex-1 min-w-[100px] px-4 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all ${activeTab === 'report' ? 'bg-red-600 text-white' : 'text-slate-400'}`}>Rekap Mutasi</button>
+        <button onClick={() => { setActiveTab('all'); setDateLimitNotice(null); }} className={`flex-1 min-w-[100px] px-4 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all ${activeTab === 'all' ? 'bg-red-600 text-white' : 'text-slate-400'}`}>Buku Mutasi</button>
+        <button onClick={() => { setActiveTab('stockCard'); setDateLimitNotice(null); }} className={`flex-1 min-w-[100px] px-4 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all ${activeTab === 'stockCard' ? 'bg-red-600 text-white' : 'text-slate-400'}`}>Kartu Stok</button>
+        <button onClick={() => { setActiveTab('report'); setDateLimitNotice(null); }} className={`flex-1 min-w-[100px] px-4 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all ${activeTab === 'report' ? 'bg-red-600 text-white' : 'text-slate-400'}`}>Rekap Mutasi</button>
       </div>
 
       <div className="bg-white p-5 rounded-[2rem] border border-slate-200 shadow-sm space-y-4">
-        <div className="grid grid-cols-2 gap-4">
-          <div className="relative"><Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" /><input type="date" className="w-full pl-10 p-3 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] font-black" value={startDate} onChange={(e) => setStartDate(e.target.value)} /></div>
-          <div className="relative"><Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" /><input type="date" className="w-full pl-10 p-3 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] font-black" value={endDate} onChange={(e) => setEndDate(e.target.value)} /></div>
+        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+          <div className="grid grid-cols-2 gap-4 flex-1">
+            <div className="relative">
+              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+              <input
+                type="date"
+                className="w-full pl-10 p-3 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] font-black"
+                min={activeTab === 'all' ? minBukuMutasiDate : undefined}
+                max={activeTab === 'all' ? bukuMutasiEndDate : undefined}
+                value={activeTab === 'all' ? bukuMutasiStartDate : startDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (activeTab === 'all' && val && val < minBukuMutasiDate) {
+                    setStartDate(minBukuMutasiDate);
+                    setDateLimitNotice(`Khusus Buku Mutasi, tanggal awal maksimal 1 bulan ke belakang dari tanggal akhir (${formatDateReadable(minBukuMutasiDate)}).`);
+                  } else if (activeTab === 'all' && val && val > bukuMutasiEndDate) {
+                    setStartDate(bukuMutasiEndDate);
+                    setDateLimitNotice(null);
+                  } else {
+                    setDateLimitNotice(null);
+                    setStartDate(val);
+                  }
+                }}
+              />
+            </div>
+            <div className="relative">
+              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+              <input
+                type="date"
+                className="w-full pl-10 p-3 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] font-black"
+                value={activeTab === 'all' ? bukuMutasiEndDate : endDate}
+                onChange={(e) => {
+                  setDateLimitNotice(null);
+                  setEndDate(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={isRefreshing}
+              title="Muat ulang seluruh data laporan dari server"
+              className="px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw size={14} className={isRefreshing ? 'animate-spin text-red-600' : ''} />
+              <span>{isRefreshing ? 'Memuat...' : 'Refresh'}</span>
+            </button>
+          )}
         </div>
+        {activeTab === 'all' && (
+          <div className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-[10px] font-bold border ${dateLimitNotice ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-slate-50 border-slate-200 text-slate-500'}`}>
+            <Info size={14} className="shrink-0" />
+            <span>
+              {dateLimitNotice || `Buku Mutasi dibatasi maksimal 1 bulan dari tanggal akhir (${formatDateReadable(minBukuMutasiDate)} s/d ${formatDateReadable(bukuMutasiEndDate)}). Untuk rentang lebih panjang, gunakan Kartu Stok atau Rekap Mutasi.`}
+            </span>
+          </div>
+        )}
         {activeTab === 'stockCard' ? (
           <SearchableSelect label="Cari Produk" options={products.filter(p => p.isActive !== false)} value={selectedProductId} onChange={setSelectedProductId} placeholder="Pilih Produk..." />
         ) : (

@@ -38,14 +38,17 @@ function safeSetStorage(key: string, val: any): void {
 let cachedProducts: Product[] = safeGetStorage<Product[]>(CACHE_KEYS.PRODUCTS, []);
 let lastProductsFetch = 0;
 let productsCacheDirty = cachedProducts.length === 0;
+let productsFullySynced = false;
 
 let cachedStock: StockItem[] = safeGetStorage<StockItem[]>(CACHE_KEYS.STOCK, []);
 let lastStockFetch = 0;
 let stockCacheDirty = cachedStock.length === 0;
+let stockFullySynced = false;
 
 let cachedLogs: LogEntry[] = safeGetStorage<LogEntry[]>(CACHE_KEYS.LOGS, []);
 let lastLogsFetch = 0;
 let logsCacheDirty = cachedLogs.length === 0;
+let logsFullySynced = false;
 
 // Cache untuk modul MT/GA/HR
 const simpleItemsCache: Record<string, { data: SimpleItem[], timestamp: number }> = {};
@@ -190,6 +193,9 @@ export const db = {
     productsCacheDirty = true;
     stockCacheDirty = true;
     logsCacheDirty = true;
+    productsFullySynced = false;
+    stockFullySynced = false;
+    logsFullySynced = false;
     delete simpleTxCache['MT'];
     delete simpleTxCache['GA'];
     delete simpleTxCache['HR'];
@@ -250,26 +256,37 @@ export const db = {
   getProducts: async (forceFresh = false): Promise<Product[]> => {
     await ensureIdbReady();
     const now = Date.now();
-    // Cache TTL 3 menit jika tidak dirty/forced (realtime websocket menginvalidaasi otomatis jika ada update)
-    if (!forceFresh && !productsCacheDirty && cachedProducts.length > 0 && (now - lastProductsFetch < 180000)) {
+    // Cache TTL 3 menit jika sudah terverifikasi lengkap dan tidak dirty/forced
+    if (!forceFresh && !productsCacheDirty && productsFullySynced && cachedProducts.length > 0 && (now - lastProductsFetch < 180000)) {
       return cachedProducts;
     }
 
     try {
-      const { count } = await supabase.from('products').select('id', { count: 'exact', head: true });
+      const { count, error: countErr } = await supabase.from('products').select('id', { count: 'exact', head: true });
+      if (countErr) throw countErr;
       const total = count || 0;
+
+      if (!forceFresh && !productsCacheDirty && cachedProducts.length >= total && total > 0) {
+        productsFullySynced = true;
+        lastProductsFetch = now;
+        return cachedProducts;
+      }
+
       const pageSize = 1000;
       const numPages = Math.max(1, Math.ceil(total / pageSize));
 
       const promises = [];
       for (let i = 0; i < numPages; i++) {
         promises.push(
-          supabase
-            .from('products')
-            .select('id, name, category, unit, initial_stock, safety_stock, stock, is_active')
-            .order('id', { ascending: true })
-            .range(i * pageSize, (i + 1) * pageSize - 1)
-            .then(r => r.data || [])
+          withRetry(async () => {
+            const { data, error } = await supabase
+              .from('products')
+              .select('id, name, category, unit, initial_stock, safety_stock, stock, is_active')
+              .order('id', { ascending: true })
+              .range(i * pageSize, (i + 1) * pageSize - 1);
+            if (error) throw error;
+            return data || [];
+          })
         );
       }
 
@@ -289,6 +306,7 @@ export const db = {
         }));
         cachedProducts = mapped;
         productsCacheDirty = false;
+        productsFullySynced = true;
         lastProductsFetch = now;
         idbStorage.set(CACHE_KEYS.PRODUCTS, mapped);
         safeSetStorage(CACHE_KEYS.PRODUCTS, mapped.slice(0, 500));
@@ -490,26 +508,38 @@ export const db = {
   getAllStock: async (forceFresh = false): Promise<StockItem[]> => {
     await ensureIdbReady();
     const now = Date.now();
-    // Cache valid for 3 minutes if not dirty/forced (realtime websocket already invalidates on changes)
-    if (!forceFresh && !stockCacheDirty && cachedStock.length > 0 && (now - lastStockFetch < 180000)) {
+    // Cache valid for 3 minutes if verified complete and not dirty/forced
+    if (!forceFresh && !stockCacheDirty && stockFullySynced && cachedStock.length > 0 && (now - lastStockFetch < 180000)) {
       return cachedStock;
     }
 
     try {
-      const { count } = await supabase.from('stock_items').select('unique_id', { count: 'exact', head: true });
+      const { count, error: countErr } = await supabase.from('stock_items').select('unique_id', { count: 'exact', head: true });
+      if (countErr) throw countErr;
       const total = count || 0;
+
+      if (!forceFresh && !stockCacheDirty && cachedStock.length >= total && total > 0) {
+        stockFullySynced = true;
+        lastStockFetch = now;
+        return cachedStock;
+      }
+
       const pageSize = 1000;
       const numPages = Math.max(1, Math.ceil(total / pageSize));
 
       const promises = [];
       for (let i = 0; i < numPages; i++) {
         promises.push(
-          supabase
-            .from('stock_items')
-            .select('unique_id, product_id, product_name, batch_code, arrival_date, expiry_date, supplier, status, created_at_ts, quantity, note')
-            .order('created_at_ts', { ascending: false })
-            .range(i * pageSize, (i + 1) * pageSize - 1)
-            .then(r => r.data || [])
+          withRetry(async () => {
+            const { data, error } = await supabase
+              .from('stock_items')
+              .select('unique_id, product_id, product_name, batch_code, arrival_date, expiry_date, supplier, status, created_at_ts, quantity, note')
+              .order('created_at_ts', { ascending: false })
+              .order('unique_id', { ascending: false })
+              .range(i * pageSize, (i + 1) * pageSize - 1);
+            if (error) throw error;
+            return data || [];
+          })
         );
       }
 
@@ -551,6 +581,7 @@ export const db = {
         const mergedStock = [...mapped, ...pendingLocal];
         cachedStock = mergedStock;
         stockCacheDirty = false;
+        stockFullySynced = true;
         lastStockFetch = now;
         idbStorage.set(CACHE_KEYS.STOCK, mergedStock);
         safeSetStorage(CACHE_KEYS.STOCK, mergedStock.slice(0, 500));
@@ -569,52 +600,65 @@ export const db = {
     const now = Date.now();
 
     try {
-      // 1. FAST DELTA SYNC (Penghematan Egress s/d 99.9%):
-      // Jika data sudah ada di local cache (IndexedDB/RAM) dan bukan forced refresh,
-      // kita HANYA mengambil mutasi baru yang timestamp-nya lebih besar dari data lokal.
+      // 1. FAST DELTA SYNC (hanya jika cache lokal sudah terverifikasi lengkap sesuai jumlah data di server):
       if (!forceFresh && !logsCacheDirty && cachedLogs.length > 0) {
-        if (now - lastLogsFetch < 45000) {
+        if (logsFullySynced && (now - lastLogsFetch < 45000)) {
           return cachedLogs;
         }
 
-        const maxTs = cachedLogs.reduce((max, l) => (Number(l.timestamp) || 0) > max ? Number(l.timestamp) : max, 0);
-        const { data: deltaLogs, error: deltaErr } = await supabase
-          .from('logs')
-          .select('id, type, stock_item_id, product_name, timestamp, recipient, note, quantity_change, user')
-          .gt('timestamp', maxTs)
-          .order('timestamp', { ascending: false });
+        // Pastikan jumlah log lokal tidak terpotong (misalnya hanya 500 baris dari localStorage)
+        let cacheIsComplete = logsFullySynced;
+        if (!cacheIsComplete) {
+          const { count: serverCount, error: countErr } = await supabase
+            .from('logs')
+            .select('id', { count: 'exact', head: true });
+          if (!countErr && typeof serverCount === 'number' && cachedLogs.length >= serverCount) {
+            cacheIsComplete = true;
+            logsFullySynced = true;
+          }
+        }
 
-        if (!deltaErr && deltaLogs) {
-          lastLogsFetch = now;
-          if (deltaLogs.length === 0) {
-            // Egress hanya ~150 byte header HTTP tanpa payload baris data
+        if (cacheIsComplete) {
+          const maxTs = cachedLogs.reduce((max, l) => (Number(l.timestamp) || 0) > max ? Number(l.timestamp) : max, 0);
+          const { data: deltaLogs, error: deltaErr } = await supabase
+            .from('logs')
+            .select('id, type, stock_item_id, product_name, timestamp, recipient, note, quantity_change, user')
+            .gt('timestamp', maxTs)
+            .order('timestamp', { ascending: false })
+            .order('id', { ascending: false });
+
+          if (!deltaErr && deltaLogs) {
+            lastLogsFetch = now;
+            if (deltaLogs.length === 0) {
+              return cachedLogs;
+            }
+
+            const mappedDelta: LogEntry[] = deltaLogs.map(l => ({
+              id: l.id,
+              type: l.type,
+              stockItemId: l.stock_item_id,
+              productName: l.product_name,
+              timestamp: Number(l.timestamp) || 0,
+              recipient: l.recipient,
+              note: l.note,
+              quantityChange: Number(l.quantity_change) || 0,
+              user: l.user
+            }));
+
+            const idSet = new Set(mappedDelta.map(l => l.id));
+            cachedLogs = [...mappedDelta, ...cachedLogs.filter(l => !idSet.has(l.id))];
+            cachedLogs.sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+            idbStorage.set(CACHE_KEYS.LOGS, cachedLogs);
+            safeSetStorage(CACHE_KEYS.LOGS, cachedLogs.slice(0, 500));
             return cachedLogs;
           }
-
-          const mappedDelta: LogEntry[] = deltaLogs.map(l => ({
-            id: l.id,
-            type: l.type,
-            stockItemId: l.stock_item_id,
-            productName: l.product_name,
-            timestamp: Number(l.timestamp) || 0,
-            recipient: l.recipient,
-            note: l.note,
-            quantityChange: Number(l.quantity_change) || 0,
-            user: l.user
-          }));
-
-          const idSet = new Set(mappedDelta.map(l => l.id));
-          cachedLogs = [...mappedDelta, ...cachedLogs.filter(l => !idSet.has(l.id))];
-          cachedLogs.sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
-          idbStorage.set(CACHE_KEYS.LOGS, cachedLogs);
-          safeSetStorage(CACHE_KEYS.LOGS, cachedLogs.slice(0, 500));
-          return cachedLogs;
         }
       }
 
       // 2. FULL PARALLEL MULTI-PAGE FETCH:
-      // Hanya dijalankan pada saat buka pertama kali jika cache benar-benar kosong, atau saat tombol 'Refresh' ditekan.
-      const { count } = await supabase.from('logs').select('id', { count: 'exact', head: true });
+      // Menarik seluruh halaman (1000 baris/halaman) dengan retry per halaman agar data historis tidak ada yang tertinggal.
+      const { count, error: countErr } = await supabase.from('logs').select('id', { count: 'exact', head: true });
+      if (countErr) throw countErr;
       const total = count || 0;
       const pageSize = 1000;
       const numPages = Math.max(1, Math.ceil(total / pageSize));
@@ -622,19 +666,23 @@ export const db = {
       const promises = [];
       for (let i = 0; i < numPages; i++) {
         promises.push(
-          supabase
-            .from('logs')
-            .select('id, type, stock_item_id, product_name, timestamp, recipient, note, quantity_change, user')
-            .order('timestamp', { ascending: false })
-            .range(i * pageSize, (i + 1) * pageSize - 1)
-            .then(r => r.data || [])
+          withRetry(async () => {
+            const { data, error } = await supabase
+              .from('logs')
+              .select('id, type, stock_item_id, product_name, timestamp, recipient, note, quantity_change, user')
+              .order('timestamp', { ascending: false })
+              .order('id', { ascending: false })
+              .range(i * pageSize, (i + 1) * pageSize - 1);
+            if (error) throw error;
+            return data || [];
+          })
         );
       }
 
       const chunks = await Promise.all(promises);
       const allData = chunks.flat();
 
-      if (allData.length > 0) {
+      if (allData.length > 0 || total === 0) {
         const mapped = allData.map(l => ({
           id: l.id,
           type: l.type,
@@ -669,6 +717,7 @@ export const db = {
 
         cachedLogs = mergedLogs;
         logsCacheDirty = false;
+        logsFullySynced = true;
         lastLogsFetch = now;
         idbStorage.set(CACHE_KEYS.LOGS, mergedLogs);
         safeSetStorage(CACHE_KEYS.LOGS, mergedLogs.slice(0, 500));
@@ -961,14 +1010,34 @@ export const db = {
     }
 
     try {
-      const { data: allData, error } = await supabase
+      const { count, error: countErr } = await supabase
         .from('simple_transactions')
-        .select('id, timestamp, type, item_name, quantity, unit, supplier, recipient, officer, note, module')
-        .eq('module', module)
-        .order('timestamp', { ascending: false })
-        .limit(2000);
+        .select('id', { count: 'exact', head: true })
+        .eq('module', module);
+      if (countErr) throw countErr;
 
-      if (error) throw error;
+      const total = count || 0;
+      const pageSize = 1000;
+      const numPages = Math.max(1, Math.ceil(total / pageSize));
+      const promises = [];
+      for (let i = 0; i < numPages; i++) {
+        promises.push(
+          withRetry(async () => {
+            const { data, error } = await supabase
+              .from('simple_transactions')
+              .select('id, timestamp, type, item_name, quantity, unit, supplier, recipient, officer, note, module')
+              .eq('module', module)
+              .order('timestamp', { ascending: false })
+              .order('id', { ascending: false })
+              .range(i * pageSize, (i + 1) * pageSize - 1);
+            if (error) throw error;
+            return data || [];
+          })
+        );
+      }
+
+      const chunks = await Promise.all(promises);
+      const allData = chunks.flat();
 
       const mapped: SimpleTransaction[] = (allData || []).map(t => ({
         id: t.id,
