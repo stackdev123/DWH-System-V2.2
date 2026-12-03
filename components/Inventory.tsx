@@ -20,7 +20,7 @@ interface InventoryProps {
   currentUser: User;
   onAdjust?: (item: StockItem, newQty: number, note: string) => void;
   onBulkAdjust?: (adjustments: { item: StockItem, newQty: number, note: string }[]) => Promise<void>;
-  onRefresh?: () => void;
+  onRefresh?: () => Promise<void> | void;
 }
 
 const Inventory: React.FC<InventoryProps> = ({ products, inventory, logs, currentUser, onAdjust, onBulkAdjust, onRefresh }) => {

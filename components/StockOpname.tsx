@@ -10,7 +10,7 @@ interface StockOpnameProps {
   inventory: StockItem[];
   currentUser: User;
   onBulkAdjust: (adjustments: { item: StockItem, newQty: number, note: string }[]) => Promise<void>;
-  onRefresh?: () => void;
+  onRefresh?: () => Promise<void> | void;
 }
 
 interface BatchGroup {
@@ -34,18 +34,23 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<{ type: 'success' | 'error', text: string } | null>(null);
 
   const firstDayOfMonth = new Date();
   firstDayOfMonth.setDate(1);
   const defaultRefDate = firstDayOfMonth.toISOString().split('T')[0];
 
-  const isAdminOrSuper = currentUser.role === 'Admin' || currentUser.role === 'SuperAdmin';
+  const isAdminOrSuper =
+    currentUser.role === 'Admin' ||
+    currentUser.role === 'SuperAdmin' ||
+    currentUser.role === 'AdminPPIC' ||
+    currentUser.username.toLowerCase() === 'adminppic';
 
   useEffect(() => {
     const syncRequests = async () => {
       if (!isAdminOrSuper) return;
       try {
-        const requests = await db.getOpnameRequests();
+        const requests = await db.getOpnameRequests(true);
         const pending = requests.filter(r => r.status === 'PENDING');
         
         if (pending.length > 0) {
@@ -75,8 +80,9 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
 
   const allBatchGroups = useMemo(() => {
     const groups: BatchGroup[] = [];
-    const activeItems = inventory.filter(item => 
-      String(item.status) === String(ItemStatus.IN_STOCK)
+    const activeItems = inventory.filter(item =>
+      String(item.status) === String(ItemStatus.IN_STOCK) &&
+      (Number(item.quantity) || 0) > 0.001
     );
 
     products.forEach(product => {
@@ -159,8 +165,10 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
   }, [allBatchGroups, searchTerm]);
 
   const handleQtyChange = (key: string, val: string) => {
-    const qty = val === '' ? 0 : parseFloat(val);
+    const parsed = parseFloat(val);
+    const qty = val === '' || Number.isNaN(parsed) ? 0 : parsed;
     const group = allBatchGroups.find(g => g.key === key);
+    setSaveNotice(null);
     setSessionAdjustments(prev => ({
       ...prev,
       [key]: { 
@@ -209,11 +217,13 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
   }, [sessionAdjustments, allBatchGroups]);
 
   const commitOpname = async () => {
-    if (adjustmentSummary.length === 0) return;
+    if (adjustmentSummary.length === 0 || isSubmitting) return;
     setIsSubmitting(true);
+    setSaveNotice(null);
     try {
       if (isAdminOrSuper) {
         const adjustmentsToSubmit: { item: StockItem, newQty: number, note: string }[] = [];
+        const legacyLogsToSubmit: LogEntry[] = [];
         const requestIdsToApprove: string[] = [];
 
         for (const adj of adjustmentSummary as any[]) {
@@ -223,25 +233,62 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
           if (adj.requestId) requestIdsToApprove.push(adj.requestId);
 
           if (adj.isInitial) {
-             const startTs = new Date(adj.refDate).getTime();
-             const { data: logsInRange } = await supabase
+            const startTs = new Date(adj.refDate).getTime();
+            const { count } = await supabase
+              .from('logs')
+              .select('id', { count: 'exact', head: true })
+              .eq('product_name', group.productName)
+              .gte('timestamp', startTs);
+            const totalLogs = count || 0;
+            const pageSize = 1000;
+            const numPages = Math.max(1, Math.ceil(totalLogs / pageSize));
+            let sumMutations = 0;
+            for (let i = 0; i < numPages; i++) {
+              const { data: logsInRange, error: logsErr } = await supabase
                 .from('logs')
                 .select('quantity_change')
                 .eq('product_name', group.productName)
-                .gte('timestamp', startTs);
-             
-             const sumMutations = (logsInRange || []).reduce((acc: number, l: any) => acc + (Number(l.quantity_change) || 0), 0);
-             const calculatedInitial = adj.physical - sumMutations;
-             await db.updateInitialStock(group.productId, calculatedInitial);
+                .gte('timestamp', startTs)
+                .order('id', { ascending: true })
+                .range(i * pageSize, (i + 1) * pageSize - 1);
+              if (logsErr) throw logsErr;
+              sumMutations += (logsInRange || []).reduce((acc: number, l: any) => acc + (Number(l.quantity_change) || 0), 0);
+            }
+            const calculatedInitial = adj.physical - sumMutations;
+            await db.updateInitialStock(group.productId, calculatedInitial);
           } else {
-            if (group.items.length > 0) {
-              // Koreksi pada item berstiker yang ada
-              adjustmentsToSubmit.push({ item: group.items[0], newQty: adj.physical, note: adj.note || `Audit ${adj.batchCode}` });
+            const noteText = adj.note || `Audit ${adj.batchCode}`;
+            if (group.items.length === 1) {
+              adjustmentsToSubmit.push({ item: group.items[0], newQty: adj.physical, note: noteText });
+            } else if (group.items.length > 1) {
+              const variance = adj.physical - group.totalSystemQty;
+              if (variance > 0) {
+                const firstItem = group.items[0];
+                adjustmentsToSubmit.push({
+                  item: firstItem,
+                  newQty: (Number(firstItem.quantity) || 0) + variance,
+                  note: noteText
+                });
+              } else if (variance < 0) {
+                let remainingToDeduct = Math.abs(variance);
+                for (const it of group.items) {
+                  if (remainingToDeduct <= 0.0001) break;
+                  const curQty = Number(it.quantity) || 0;
+                  if (curQty <= 0) continue;
+                  const deduct = Math.min(curQty, remainingToDeduct);
+                  adjustmentsToSubmit.push({
+                    item: it,
+                    newQty: curQty - deduct,
+                    note: noteText
+                  });
+                  remainingToDeduct -= deduct;
+                }
+              }
             } else {
               // Koreksi pada stok legacy/global: TIDAK membuat batch baru, langsung rekam log koreksi
               const variance = adj.physical - adj.system;
               if (variance !== 0) {
-                const logEntry: LogEntry = {
+                legacyLogsToSubmit.push({
                   id: `LOG-OPN-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
                   type: 'ADJUST',
                   stockItemId: 'SYSTEM-MIGRATION', // Menggunakan ID migrasi sistem agar tidak mencemari tabel batch
@@ -250,20 +297,31 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
                   note: adj.note || `Audit Selisih Stok Legacy (${group.batchCode})`,
                   quantityChange: variance,
                   user: currentUser.username
-                };
-                await db.addLogEntries([logEntry]);
+                });
               }
             }
           }
         }
-        
-        if (adjustmentsToSubmit.length > 0) await onBulkAdjust(adjustmentsToSubmit);
-        
+
+        if (adjustmentsToSubmit.length > 0) {
+          await onBulkAdjust(adjustmentsToSubmit);
+        }
+
+        if (legacyLogsToSubmit.length > 0) {
+          await db.addLogEntries(legacyLogsToSubmit, false);
+        }
+
         if (requestIdsToApprove.length > 0) {
           for (const id of requestIdsToApprove) {
             await db.updateOpnameStatus(id, 'APPROVED');
           }
         }
+
+        if (onRefresh) await onRefresh();
+        setSaveNotice({
+          type: 'success',
+          text: `Stock opname berhasil disimpan (${adjustmentSummary.length} item diperbarui).`
+        });
       } else {
         for (const adj of adjustmentSummary as any[]) {
           await db.submitOpnameRequest({
@@ -279,15 +337,21 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
             submittedBy: currentUser.username
           });
         }
-        alert("Pengajuan opname telah dikirim ke Admin.");
+        if (onRefresh) await onRefresh();
+        setSaveNotice({
+          type: 'success',
+          text: 'Pengajuan opname telah dikirim ke Admin untuk persetujuan.'
+        });
       }
       
       setSessionAdjustments({});
       setShowConfirmModal(false);
-      if (onRefresh) onRefresh();
-    } catch (error) {
+    } catch (error: any) {
       console.error(error);
-      alert("Gagal menyimpan.");
+      setSaveNotice({
+        type: 'error',
+        text: `Gagal menyimpan stock opname: ${error?.message || 'Koneksi database terganggu'}`
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -353,6 +417,16 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
           products={products}
           stockItems={inventory}
         />
+      )}
+
+      {saveNotice && (
+        <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 text-xs font-bold ${saveNotice.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-700'}`}>
+          <div className="flex items-center gap-2">
+            {saveNotice.type === 'success' ? <CheckCircle size={16} className="shrink-0" /> : <XCircle size={16} className="shrink-0" />}
+            <span>{saveNotice.text}</span>
+          </div>
+          <button onClick={() => setSaveNotice(null)} className="text-[10px] font-black uppercase opacity-60 hover:opacity-100">Tutup</button>
+        </div>
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 md:gap-4">
@@ -541,6 +615,13 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
                   </div>
                 ))}
               </div>
+
+              {saveNotice?.type === 'error' && (
+                <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[11px] font-bold flex items-center gap-2">
+                  <XCircle size={15} className="shrink-0" />
+                  <span>{saveNotice.text}</span>
+                </div>
+              )}
 
               <div className="flex flex-col gap-2">
                 <button onClick={commitOpname} disabled={isSubmitting} className="w-full py-4 bg-slate-900 text-white rounded-2xl font-black uppercase text-[10px] tracking-[0.2em] flex items-center justify-center gap-2 shadow-xl active:scale-[0.98] transition-all">

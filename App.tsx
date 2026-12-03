@@ -514,19 +514,51 @@ export const App: React.FC = () => {
         quantity: newQty,
         status: newQty <= 0 ? ItemStatus.OUTBOUND : ItemStatus.IN_STOCK
       };
-      await db.updateStockItem(updatedItem);
-      await db.addLogEntries([logEntry]);
-      await loadAllData(true);
+      await db.updateStockItem(updatedItem, false);
+      await db.addLogEntries([logEntry], false);
+      await loadAllData(true, true);
     } catch (error: any) {
       console.error("Gagal adjustment:", error);
       alert(`Gagal penyesuaian stok: ${error?.message || 'Koneksi terganggu'}`);
+      throw error;
     }
   };
 
   const handleBulkAdjust = async (adjustments: { item: StockItem, newQty: number, note: string }[]) => {
-    for (const adj of adjustments) {
-      await handleAdjustment(adj.item, adj.newQty, adj.note);
+    if (!currentUser) {
+      alert("Sesi login Anda telah berakhir. Silakan login kembali.");
+      return;
     }
+    if (!adjustments || adjustments.length === 0) return;
+
+    const logEntries: LogEntry[] = [];
+    for (const adj of adjustments) {
+      const diff = adj.newQty - (Number(adj.item.quantity) || 0);
+      if (diff === 0) continue;
+
+      const updatedItem: StockItem = {
+        ...adj.item,
+        quantity: adj.newQty,
+        status: adj.newQty <= 0 ? ItemStatus.OUTBOUND : ItemStatus.IN_STOCK
+      };
+      await db.updateStockItem(updatedItem, false);
+
+      logEntries.push({
+        id: `LOG-ADJ-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+        type: 'ADJUST',
+        stockItemId: adj.item.uniqueId,
+        productName: adj.item.productName,
+        timestamp: Date.now(),
+        note: adj.note || 'Audit Stok',
+        quantityChange: diff,
+        user: currentUser.username
+      });
+    }
+
+    if (logEntries.length > 0) {
+      await db.addLogEntries(logEntries, false);
+    }
+    await loadAllData(true, true);
   };
 
   const navItems = useMemo(() => {

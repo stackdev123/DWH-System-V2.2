@@ -375,10 +375,18 @@ export const db = {
 
         if (updateErr) throw updateErr;
       });
+
+      cachedProducts = cachedProducts.map(p =>
+        p.id === prod.id ? { ...p, stockToday: newStock } : p
+      );
+      idbStorage.set(CACHE_KEYS.PRODUCTS, cachedProducts);
+      safeSetStorage(CACHE_KEYS.PRODUCTS, cachedProducts.slice(0, 500));
     } catch (err) {
       console.error("updateProductBalance error:", err);
       if (allowQueue) {
         enqueueOffline('PRODUCT_BALANCE', { productName, qtyChange });
+      } else {
+        throw err;
       }
     }
   },
@@ -479,14 +487,28 @@ export const db = {
 
     if (pErr || !product) return;
 
-    const { data: logs, error: lErr } = await supabase
+    const { count, error: countErr } = await supabase
       .from('logs')
-      .select('quantity_change')
+      .select('id', { count: 'exact', head: true })
       .eq('product_name', product.name);
+    if (countErr) throw countErr;
 
-    if (lErr) throw lErr;
+    const total = count || 0;
+    const pageSize = 1000;
+    const numPages = Math.max(1, Math.ceil(total / pageSize));
+    const chunks: any[][] = [];
+    for (let i = 0; i < numPages; i++) {
+      const { data: logs, error: lErr } = await supabase
+        .from('logs')
+        .select('quantity_change')
+        .eq('product_name', product.name)
+        .order('id', { ascending: true })
+        .range(i * pageSize, (i + 1) * pageSize - 1);
+      if (lErr) throw lErr;
+      chunks.push(logs || []);
+    }
 
-    const totalMutation = (logs || []).reduce((acc, l) => acc + (Number(l.quantity_change) || 0), 0);
+    const totalMutation = chunks.flat().reduce((acc, l) => acc + (Number(l.quantity_change) || 0), 0);
     const correctStock = (Number(product.initial_stock) || 0) + totalMutation;
 
     const { error: uErr } = await supabase
@@ -495,6 +517,12 @@ export const db = {
       .eq('id', productId);
 
     if (uErr) throw uErr;
+
+    cachedProducts = cachedProducts.map(p =>
+      p.id === productId ? { ...p, initialStock: Number(product.initial_stock) || 0, stockToday: correctStock } : p
+    );
+    idbStorage.set(CACHE_KEYS.PRODUCTS, cachedProducts);
+    safeSetStorage(CACHE_KEYS.PRODUCTS, cachedProducts.slice(0, 500));
   },
 
   deleteProduct: async (productId: string): Promise<void> => {
