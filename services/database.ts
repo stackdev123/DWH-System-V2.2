@@ -200,16 +200,19 @@ export const db = {
 
   login: async (user: string, pass: string): Promise<{ success: boolean, user?: User, message?: string }> => {
     try {
+      const cleanUser = (user || '').trim();
+      if (!cleanUser || !pass) {
+        return { success: false, message: "Username atau Password salah." };
+      }
+
       const { data, error } = await supabase
         .from('users')
         .select('username, role')
-        .eq('username', user)
+        .eq('username', cleanUser)
         .eq('password', pass)
         .single();
 
       if (error || !data) return { success: false, message: "Username atau Password salah." };
-
-      await supabase.from('users').update({ last_seen: new Date().toISOString() }).eq('username', user);
 
       return {
         success: true,
@@ -221,28 +224,24 @@ export const db = {
   },
 
   updatePresence: async (username: string): Promise<void> => {
-    await supabase
-      .from('users')
-      .update({ last_seen: new Date().toISOString() })
-      .eq('username', username);
+    // Validasi: jangan mengirim PATCH kosong atau kolom ilegal (seperti last_seen) ke tabel users
+    // karena pelacakan status online kini ditangani oleh Supabase Realtime Presence.
+    const cleanUsername = (username || '').trim();
+    if (!cleanUsername) return;
   },
 
   getOnlineUsers: async (): Promise<{ username: string, role: string }[]> => {
-    const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
-    const { data, error } = await supabase
-      .from('users')
-      .select('username, role')
-      .gt('last_seen', fiveMinutesAgo);
-
-    if (error) return [];
-    return data || [];
+    // Tabel users tidak memiliki kolom last_seen; kembalikan array kosong agar tidak memicu HTTP 400.
+    return [];
   },
 
   verifyPassword: async (username: string, pass: string): Promise<boolean> => {
+    const cleanUsername = (username || '').trim();
+    if (!cleanUsername || !pass) return false;
     const { data, error } = await supabase
       .from('users')
       .select('id')
-      .eq('username', username)
+      .eq('username', cleanUsername)
       .eq('password', pass)
       .single();
     return !!data && !error;
@@ -684,21 +683,51 @@ export const db = {
   },
 
   addStockItems: async (items: StockItem[], allowQueue = true): Promise<void> => {
+    if (!items || items.length === 0) return;
+
+    const dedupedMap = new Map<string, StockItem>();
+    for (const item of items) {
+      const uid = (item?.uniqueId || '').trim();
+      if (!uid) continue;
+      dedupedMap.set(uid, { ...item, uniqueId: uid });
+    }
+    const dedupedItems = Array.from(dedupedMap.values());
+    if (dedupedItems.length === 0) return;
+
     stockCacheDirty = true;
     productsCacheDirty = true;
 
     // Optimistic in-memory and IndexedDB cache update immediately
     const existingMap = new Map(cachedStock.map(s => [s.uniqueId, s]));
-    items.forEach(item => existingMap.set(item.uniqueId, item));
+    dedupedItems.forEach(item => existingMap.set(item.uniqueId, item));
     cachedStock = Array.from(existingMap.values());
     idbStorage.set(CACHE_KEYS.STOCK, cachedStock);
     safeSetStorage(CACHE_KEYS.STOCK, cachedStock.slice(0, 500));
 
     try {
-      for (const item of items) {
+      // Pengecekan data terlebih dahulu agar item yang sudah ada langsung di-update (PATCH) tanpa memicu POST 409
+      const existingIds = new Set<string>();
+      const allUids = dedupedItems.map(i => i.uniqueId);
+      for (let i = 0; i < allUids.length; i += 200) {
+        const chunk = allUids.slice(i, i + 200);
+        try {
+          const { data: existingRows, error: checkErr } = await supabase
+            .from('stock_items')
+            .select('unique_id')
+            .in('unique_id', chunk);
+          if (!checkErr && Array.isArray(existingRows)) {
+            existingRows.forEach((row: any) => {
+              if (row?.unique_id) existingIds.add(row.unique_id);
+            });
+          }
+        } catch {
+          // Abaikan error pre-check dan lanjutkan dengan upsert + fallback 23505
+        }
+      }
+
+      for (const item of dedupedItems) {
         await withRetry(async () => {
-          const payload = {
-            unique_id: item.uniqueId,
+          const updateFields = {
             product_id: item.productId,
             product_name: item.productName,
             batch_code: item.batchCode || null,
@@ -710,16 +739,49 @@ export const db = {
             quantity: item.quantity,
             note: item.note || null
           };
+          const payload = {
+            unique_id: item.uniqueId,
+            ...updateFields
+          };
+
+          if (existingIds.has(item.uniqueId)) {
+            const { error: updateErr } = await supabase
+              .from('stock_items')
+              .update(updateFields)
+              .eq('unique_id', item.uniqueId);
+            if (updateErr) throw updateErr;
+            return;
+          }
+
           const { error } = await supabase
             .from('stock_items')
             .upsert(payload, { onConflict: 'unique_id' });
-          if (error) throw error;
+
+          if (error) {
+            const errMsg = String(error.message || '').toLowerCase();
+            const isDuplicateKey =
+              error.code === '23505' ||
+              (error as any).status === 409 ||
+              errMsg.includes('duplicate key') ||
+              errMsg.includes('stock_items_pkey');
+
+            if (isDuplicateKey) {
+              const { error: fallbackErr } = await supabase
+                .from('stock_items')
+                .update(updateFields)
+                .eq('unique_id', item.uniqueId);
+              if (fallbackErr) throw fallbackErr;
+              existingIds.add(item.uniqueId);
+              return;
+            }
+            throw error;
+          }
         });
       }
     } catch (err) {
       console.error("addStockItems network error:", err);
       if (allowQueue) {
-        enqueueOffline('STOCK_ITEMS', items);
+        enqueueOffline('STOCK_ITEMS', dedupedItems);
       } else {
         throw err;
       }
@@ -738,7 +800,7 @@ export const db = {
     try {
       await withRetry(async () => {
         // Jika item virtual legacy (uniqueId === productId), tidak perlu update stock_items
-        if (item.uniqueId === item.productId || item.uniqueId === 'SYSTEM-MIGRATION') {
+        if (!item.uniqueId || item.uniqueId === item.productId || item.uniqueId === 'SYSTEM-MIGRATION') {
           return;
         }
         const { error } = await supabase
@@ -746,7 +808,7 @@ export const db = {
           .update({
             status: item.status,
             quantity: item.quantity,
-            note: item.note
+            note: item.note ?? null
           })
           .eq('unique_id', item.uniqueId);
         if (error) throw error;

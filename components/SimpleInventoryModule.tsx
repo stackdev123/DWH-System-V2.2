@@ -7,7 +7,7 @@ import {
   FileSpreadsheet, Search, User as UserIcon,
   Tag, Truck, UserCheck, Save, RefreshCw, Calendar, FileDown,
   Info, Briefcase, Users,
-  ChevronDown, Plus, Lock, X, Check, FileText
+  ChevronDown, Plus, Lock, X, Check, FileText, AlertCircle
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
@@ -224,6 +224,37 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
   }, [module, subModule, isHRGAMode]);
 
   const [successToast, setSuccessToast] = useState<{ message: string; tx: SimpleTransaction } | null>(null);
+  const [outStockError, setOutStockError] = useState<string | null>(null);
+
+  const currentItemStock = useMemo(() => {
+    const targetName = (form.name || '').trim().toUpperCase();
+    if (!targetName) return null;
+    let total = 0;
+    masterItems.forEach(m => {
+      if (m.name.toUpperCase() === targetName) {
+        total += Number(m.initialStock) || 0;
+      }
+    });
+    transactions.forEach(t => {
+      if (t.itemName.toUpperCase() === targetName) {
+        const qty = Number(t.quantity) || 0;
+        if (t.type === 'IN') total += qty;
+        else total -= qty;
+      }
+    });
+    return total;
+  }, [form.name, masterItems, transactions]);
+
+  const isOutExceeded = useMemo(() => {
+    if (activeTab !== 'out' || currentItemStock === null) return false;
+    const qty = Number(form.qty) || 0;
+    if (qty <= 0) return false;
+    return qty > Math.max(0, currentItemStock);
+  }, [activeTab, currentItemStock, form.qty]);
+
+  useEffect(() => {
+    setOutStockError(null);
+  }, [activeTab, form.name, form.qty]);
 
   useEffect(() => {
     if (!successToast) return;
@@ -257,7 +288,19 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
       alert("Mohon isi nama Penerima untuk barang keluar.");
       return;
     }
+    if (activeTab === 'out') {
+      const available = Math.max(0, currentItemStock ?? 0);
+      if (available <= 0) {
+        setOutStockError(`DILARANG! Stok "${cleanName.toUpperCase()}" saat ini kosong (${currentItemStock ?? 0} ${form.unit}). Pengeluaran ditolak agar stok tidak minus.`);
+        return;
+      }
+      if (cleanQty > available) {
+        setOutStockError(`DILARANG! Pengeluaran "${cleanName.toUpperCase()}" (${cleanQty} ${form.unit}) melebihi stok tersedia (${available} ${form.unit}). Stok tidak boleh minus!`);
+        return;
+      }
+    }
 
+    setOutStockError(null);
     setIsLoading(true);
     const targetModule = isHRGAMode ? subModule : module;
     try {
@@ -822,6 +865,19 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
                     </div>
                   </div>
                 )}
+                {(outStockError || isOutExceeded) && (
+                  <div className="bg-red-600 text-white p-4 rounded-2xl flex items-center gap-3 shadow-lg animate-in fade-in slide-in-from-top-2 duration-200">
+                    <AlertCircle size={20} className="shrink-0" />
+                    <span className="text-xs font-black uppercase tracking-tight flex-1">
+                      {outStockError || `DILARANG! Pengeluaran ${form.name.toUpperCase()} (${form.qty} ${form.unit}) melebihi stok tersedia (${Math.max(0, currentItemStock ?? 0)} ${form.unit}). Stok tidak boleh minus!`}
+                    </span>
+                    {outStockError && (
+                      <button type="button" onClick={() => setOutStockError(null)} className="p-1 hover:bg-white/10 rounded-lg">
+                        <X size={16} />
+                      </button>
+                    )}
+                  </div>
+                )}
                 <form onSubmit={handleSave} className="bg-white p-6 md:p-8 rounded-[2rem] border shadow-sm space-y-6">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     <div className="md:col-span-2">
@@ -833,20 +889,27 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
                       </div>
                     </div>
                     <div>
-                      <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
                         <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest">Quantity & Satuan</label>
-                        {isKnownItem && (
-                          <span className="text-[9px] font-bold text-slate-400 flex items-center gap-1">
-                            <Lock size={10} /> Terkunci dari Master
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2">
+                          {activeTab === 'out' && currentItemStock !== null && (
+                            <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-lg border ${currentItemStock <= 0 || isOutExceeded ? 'bg-red-50 text-red-600 border-red-200' : 'bg-emerald-50 text-emerald-600 border-emerald-200'}`}>
+                              Stok: {currentItemStock.toLocaleString()} {form.unit}
+                            </span>
+                          )}
+                          {isKnownItem && (
+                            <span className="text-[9px] font-bold text-slate-400 flex items-center gap-1">
+                              <Lock size={10} /> Terkunci dari Master
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="flex gap-2 h-14 items-center">
                         <input
                           type="number"
                           step="0.01"
                           placeholder="0"
-                          className="flex-1 min-w-0 h-14 p-4 bg-slate-50 border border-slate-200 rounded-2xl font-black text-lg outline-none focus:ring-2 focus:ring-opacity-20 focus:ring-slate-400"
+                          className={`flex-1 min-w-0 h-14 p-4 bg-slate-50 border rounded-2xl font-black text-lg outline-none focus:ring-2 focus:ring-opacity-20 ${isOutExceeded ? 'border-red-500 text-red-600 focus:ring-red-400 bg-red-50/40' : 'border-slate-200 focus:ring-slate-400'}`}
                           value={form.qty || ''}
                           onChange={e => setForm({ ...form, qty: parseFloat(e.target.value) || 0 })}
                           required

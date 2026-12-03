@@ -454,6 +454,13 @@ export const App: React.FC = () => {
       return;
     }
     if (!requests || requests.length === 0) return;
+
+    const exceededReq = requests.find(req => !req.qtyToTake || req.qtyToTake <= 0 || req.qtyToTake > req.item.quantity);
+    if (exceededReq) {
+      const msg = `DILARANG! Pengeluaran ${exceededReq.item.productName} (${exceededReq.qtyToTake}) melebihi stok tersedia (${exceededReq.item.quantity}). Stok tidak boleh minus!`;
+      throw new Error(msg);
+    }
+
     try {
       const logEntries: LogEntry[] = requests.map(req => ({
         id: `LOG-OUT-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,

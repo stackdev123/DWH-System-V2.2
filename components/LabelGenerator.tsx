@@ -26,6 +26,7 @@ const LabelGenerator: React.FC<LabelGeneratorProps> = ({ products, stock, onAddS
   const [isSavingAll, setIsSavingAll] = useState(false);
   const [isDirectPrinting, setIsDirectPrinting] = useState(false);
   const printRef = useRef<HTMLDivElement>(null);
+  const isRegisteringRef = useRef(false);
 
   const selectedProduct = products.find(p => p.id === selectedProductId);
 
@@ -37,6 +38,7 @@ const LabelGenerator: React.FC<LabelGeneratorProps> = ({ products, stock, onAddS
   };
 
   const handleGenerateAndRegister = () => {
+    if (isRegisteringRef.current) return;
     const qtyValue = Number(quantityPerItem);
     const numStickers = Number(itemCount);
 
@@ -70,6 +72,7 @@ const LabelGenerator: React.FC<LabelGeneratorProps> = ({ products, stock, onAddS
       quantity: qtyValue * numStickers,
     };
 
+    isRegisteringRef.current = true;
     onAddStock([singleStockItem]);
     
     setLabelsToPrint({
@@ -176,7 +179,7 @@ const LabelGenerator: React.FC<LabelGeneratorProps> = ({ products, stock, onAddS
     return (
       <div className="bg-slate-100 min-h-screen">
         <div className="no-print p-4 bg-white shadow-md flex flex-col md:flex-row justify-between items-center sticky top-0 z-50 border-b border-slate-100 gap-4">
-          <button onClick={() => setShowPrintView(false)} className="flex items-center gap-2 text-slate-500 font-black text-[10px] uppercase tracking-widest hover:text-red-600 transition-colors">
+          <button onClick={() => { isRegisteringRef.current = false; setShowPrintView(false); }} className="flex items-center gap-2 text-slate-500 font-black text-[10px] uppercase tracking-widest hover:text-red-600 transition-colors">
             <ChevronLeft size={16} /> Kembali ke Form
           </button>
           <div className="flex flex-wrap gap-2">

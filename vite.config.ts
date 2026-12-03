@@ -13,12 +13,16 @@ export default defineConfig(({ mode }) => {
       server: {
         port: 3000,
         host: '0.0.0.0',
+        allowedHosts: true,
       },
       plugins: [
         react(),
         // Tambahkan konfigurasi PWA di bawah ini
         VitePWA({
           registerType: 'autoUpdate',
+          workbox: {
+            maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+          },
           includeAssets: ['favicon.ico', 'Bounty Segar Glossy Emblem.png'],
           manifest: {
             name: 'Dry Warehouse System BSI',

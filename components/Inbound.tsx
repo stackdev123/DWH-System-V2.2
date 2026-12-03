@@ -84,6 +84,7 @@ const Inbound: React.FC<InboundProps> = ({ products, stock, onInbound, onRefresh
   };
 
   const commitInbound = async () => {
+    if (isProcessing) return;
     if (pendingQueue.length === 0) {
       setError("Antrean barang masuk masih kosong. Scan barcode atau pilih batch terlebih dahulu.");
       return;

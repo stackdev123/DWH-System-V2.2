@@ -29,6 +29,7 @@ const Outbound: React.FC<OutboundProps> = ({ products, stock, onOutbound, onRefr
   const [isProcessing, setIsProcessing] = useState(false);
 
   const [pendingQueue, setPendingQueue] = useState<OutboundRequest[]>([]);
+  const [qtyWarnings, setQtyWarnings] = useState<Record<string, string>>({});
 
   const [showReviewModal, setShowReviewModal] = useState(false);
 
@@ -101,7 +102,7 @@ const Outbound: React.FC<OutboundProps> = ({ products, stock, onOutbound, onRefr
       if (!cleanCode) continue;
 
       // 1. Cek Unit ID Murni (Sistem Baru)
-      let item = stock.find(s => sanitizeId(s.uniqueId) === cleanCode && String(s.status) === String(ItemStatus.IN_STOCK));
+      let item = stock.find(s => sanitizeId(s.uniqueId) === cleanCode && String(s.status) === String(ItemStatus.IN_STOCK) && s.quantity > 0.001);
       let isLegacy = false;
 
       // 2. Cek Kode Produk (Sistem Lama/Legacy)
@@ -171,26 +172,39 @@ const Outbound: React.FC<OutboundProps> = ({ products, stock, onOutbound, onRefr
   };
 
   const commitOutbound = async () => {
+    if (isProcessing) return;
     if (pendingQueue.length === 0) {
       setError("Antrean barang keluar masih kosong. Scan barcode atau pilih batch terlebih dahulu.");
+      setShowReviewModal(false);
       return;
     }
     if (pendingQueue.some(q => !q.recipient || !q.recipient.trim())) {
       setError("Isi nama penerima untuk semua barang.");
+      setShowReviewModal(false);
       return;
     }
     if (pendingQueue.some(q => !q.qtyToTake || q.qtyToTake <= 0)) {
       setError("Isi jumlah (QTY) lebih dari 0 untuk semua barang.");
+      setShowReviewModal(false);
+      return;
+    }
+    const exceededItem = pendingQueue.find(q => q.qtyToTake > q.item.quantity || q.item.quantity <= 0);
+    if (exceededItem) {
+      const unit = getProductUnit(exceededItem.item.productId);
+      setError(`DILARANG! Pengeluaran ${exceededItem.item.productName} (${exceededItem.qtyToTake} ${unit}) melebihi stok tersedia (${exceededItem.item.quantity} ${unit}). Stok tidak boleh minus!`);
+      setShowReviewModal(false);
       return;
     }
     setIsProcessing(true);
     try {
       await onOutbound([...pendingQueue]);
       setPendingQueue([]);
+      setQtyWarnings({});
       setShowReviewModal(false);
       if (onRefresh) onRefresh();
     } catch (err: any) {
       setError(err?.message || "Gagal simpan barang keluar.");
+      setShowReviewModal(false);
     } finally {
       setIsProcessing(false);
     }
@@ -255,7 +269,7 @@ const Outbound: React.FC<OutboundProps> = ({ products, stock, onOutbound, onRefr
       <div className="flex-1 min-h-0 flex flex-col gap-3">
         <div className="flex justify-between items-center px-5">
           <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Antrean ({pendingQueue.length})</span>
-          {pendingQueue.length > 0 && <button onClick={() => setPendingQueue([])} className="text-[9px] font-black text-red-500 uppercase">Bersihkan</button>}
+          {pendingQueue.length > 0 && <button onClick={() => { setPendingQueue([]); setQtyWarnings({}); }} className="text-[9px] font-black text-red-500 uppercase">Bersihkan</button>}
         </div>
 
         <div className="space-y-3 px-1">
@@ -281,7 +295,15 @@ const Outbound: React.FC<OutboundProps> = ({ products, stock, onOutbound, onRefr
                     </div>
                   </div>
                 </div>
-                <button onClick={() => setPendingQueue(prev => prev.filter(q => q.item.uniqueId !== req.item.uniqueId))} className="p-1 text-slate-200 hover:text-red-500 transition-colors">
+                <button onClick={() => {
+                  setPendingQueue(prev => prev.filter(q => q.item.uniqueId !== req.item.uniqueId));
+                  setQtyWarnings(prev => {
+                    if (!prev[req.item.uniqueId]) return prev;
+                    const next = { ...prev };
+                    delete next[req.item.uniqueId];
+                    return next;
+                  });
+                }} className="p-1 text-slate-200 hover:text-red-500 transition-colors">
                   <Trash2 size={16} />
                 </button>
               </div>
@@ -302,16 +324,34 @@ const Outbound: React.FC<OutboundProps> = ({ products, stock, onOutbound, onRefr
                     onChange={(e) => updateItemInQueue(req.item.uniqueId, { note: e.target.value })}
                     className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[9px] font-bold outline-none placeholder:text-slate-300"
                   />
-                  <div className="flex items-center justify-between gap-1.5 px-3 py-2 bg-red-50 border border-red-100 rounded-xl shrink-0 w-24">
+                  <div className={`flex items-center justify-between gap-1.5 px-3 py-2 border rounded-xl shrink-0 w-24 ${qtyWarnings[req.item.uniqueId] ? 'bg-red-100 border-red-400 ring-2 ring-red-200' : 'bg-red-50 border-red-100'}`}>
                     <div className="flex items-center gap-1 min-w-0">
                       <input
                         type="number"
                         step="0.01"
+                        max={req.item.quantity}
                         value={req.qtyToTake === 0 ? '' : req.qtyToTake}
                         placeholder="0"
                         onChange={(e) => {
-                          const val = e.target.value === '' ? 0 : parseFloat(e.target.value);
-                          if (val > req.item.quantity) return;
+                          const raw = e.target.value;
+                          const val = raw === '' ? 0 : parseFloat(raw);
+                          if (isNaN(val) || val < 0) return;
+                          if (val > req.item.quantity) {
+                            const unit = getProductUnit(req.item.productId);
+                            setError(`DILARANG! Pengeluaran ${req.item.productName} (${val} ${unit}) melebihi sisa stok (${req.item.quantity} ${unit}). Stok tidak boleh minus!`);
+                            setQtyWarnings(prev => ({
+                              ...prev,
+                              [req.item.uniqueId]: `Dilarang! Maksimal pengeluaran ${req.item.quantity} ${unit} agar stok tidak minus.`
+                            }));
+                            return;
+                          }
+                          setQtyWarnings(prev => {
+                            if (!prev[req.item.uniqueId]) return prev;
+                            const next = { ...prev };
+                            delete next[req.item.uniqueId];
+                            return next;
+                          });
+                          if (error) setError(null);
                           updateItemInQueue(req.item.uniqueId, { qtyToTake: val });
                         }}
                         className="w-full bg-transparent text-[11px] font-black text-red-600 outline-none text-right"
@@ -320,6 +360,12 @@ const Outbound: React.FC<OutboundProps> = ({ products, stock, onOutbound, onRefr
                     </div>
                   </div>
                 </div>
+                {qtyWarnings[req.item.uniqueId] && (
+                  <div className="flex items-center gap-1.5 px-3 py-2 bg-red-50 border border-red-200 rounded-xl text-red-600 text-[9px] font-black uppercase animate-in fade-in">
+                    <AlertCircle size={12} className="shrink-0" />
+                    <span>{qtyWarnings[req.item.uniqueId]}</span>
+                  </div>
+                )}
               </div>
             </div>
           ))}
@@ -334,7 +380,15 @@ const Outbound: React.FC<OutboundProps> = ({ products, stock, onOutbound, onRefr
       {pendingQueue.length > 0 && (
         <div className="fixed bottom-20 left-4 right-4 md:relative md:bottom-0 md:left-0 md:right-0 z-[80] animate-in slide-in-from-bottom-5">
           <button
-            onClick={() => setShowReviewModal(true)}
+            onClick={() => {
+              const exceededItem = pendingQueue.find(q => q.qtyToTake > q.item.quantity || q.item.quantity <= 0);
+              if (exceededItem) {
+                const unit = getProductUnit(exceededItem.item.productId);
+                setError(`DILARANG! Pengeluaran ${exceededItem.item.productName} (${exceededItem.qtyToTake} ${unit}) melebihi stok tersedia (${exceededItem.item.quantity} ${unit}). Stok tidak boleh minus!`);
+                return;
+              }
+              setShowReviewModal(true);
+            }}
             className="w-full bg-red-600 text-white font-black py-3.5 rounded-xl uppercase text-[10px] tracking-[0.2em] shadow-lg shadow-red-900/20 active:scale-95 transition-all flex items-center justify-center gap-2 border border-red-500"
           >
             <CheckCircle size={16} /> SIMPAN TRANSAKSI KELUAR

@@ -293,6 +293,44 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
     }
   };
 
+  const handleDownloadOpnameXLSX = () => {
+    const activeProductIds = new Set(
+      products.filter(p => p.isActive !== false).map(p => p.id)
+    );
+    const activeGroups = filteredGroups.filter(group => activeProductIds.has(group.productId));
+    if (activeGroups.length === 0) return;
+
+    const rows = activeGroups.map((group, idx) => ({
+      'No': idx + 1,
+      'Nama Item': group.productName,
+      'Batch Kedatangan': group.batchCode,
+      'Tanggal Kedatangan': group.arrivalDate || '-',
+      'Supplier': group.supplier || '-',
+      'Exp': group.expiryDate && group.expiryDate !== '-' ? group.expiryDate : '-',
+      'Stock Hari Ini': group.totalSystemQty,
+      'Satuan': group.unit || '-',
+      'Stok Aktual': ''
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 5 },
+      { wch: 34 },
+      { wch: 20 },
+      { wch: 18 },
+      { wch: 24 },
+      { wch: 14 },
+      { wch: 15 },
+      { wch: 10 },
+      { wch: 16 }
+    ];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Form Stock Opname');
+    const todayStr = new Date().toISOString().split('T')[0];
+    XLSX.writeFile(wb, `Form_Stock_Opname_${todayStr}.xlsx`);
+  };
+
   return (
     <div className="space-y-4 animate-in fade-in duration-500">
       {showScanner && (
@@ -356,6 +394,13 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
             />
         </div>
         <div className="flex gap-2 w-full md:w-auto">
+          <button
+            onClick={handleDownloadOpnameXLSX}
+            disabled={filteredGroups.length === 0}
+            className="flex-1 md:flex-none bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-3 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-sm transition-all active:scale-95 disabled:opacity-40 whitespace-nowrap"
+          >
+            <FileSpreadsheet size={16} /> Download XLSX
+          </button>
           <button className="bg-slate-100 text-slate-600 p-3 rounded-2xl flex items-center justify-center">
             <Filter size={16} />
           </button>
