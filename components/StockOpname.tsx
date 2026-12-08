@@ -4,6 +4,8 @@ import { ClipboardCheck, Save, Search, RotateCcw, RefreshCw, Filter, Clock, Chec
 import { db, supabase } from '../services/database.ts';
 import CameraScanner from './CameraScanner.tsx';
 import * as XLSX from 'xlsx';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 interface StockOpnameProps {
   products: Product[];
@@ -395,6 +397,237 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
     XLSX.writeFile(wb, `Form_Stock_Opname_${todayStr}.xlsx`);
   };
 
+  const loadLogoDataUrl = (): Promise<{ dataUrl: string; width: number; height: number } | null> => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+          if (!w || !h) { resolve(null); return; }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) { resolve(null); return; }
+          ctx.drawImage(img, 0, 0);
+          resolve({ dataUrl: canvas.toDataURL('image/png'), width: w, height: h });
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = '/logo2.png';
+    });
+  };
+
+  const handleDownloadOpnamePDF = async () => {
+    const activeProductMap = new Map<string, Product>();
+    products.forEach(p => {
+      if (p.isActive !== false) {
+        activeProductMap.set(p.id, p);
+      }
+    });
+
+    const activeGroups = filteredGroups.filter(group => activeProductMap.has(group.productId));
+    if (activeGroups.length === 0) return;
+
+    // Rekap per item (gabungkan semua batch untuk setiap productId)
+    const itemRecapMap = new Map<string, {
+      productId: string;
+      productName: string;
+      unit: string;
+      totalStock: number;
+    }>();
+
+    activeGroups.forEach(group => {
+      const existing = itemRecapMap.get(group.productId);
+      if (existing) {
+        existing.totalStock += Number(group.totalSystemQty) || 0;
+      } else {
+        itemRecapMap.set(group.productId, {
+          productId: group.productId,
+          productName: group.productName,
+          unit: group.unit || '-',
+          totalStock: Number(group.totalSystemQty) || 0
+        });
+      }
+    });
+
+    const recapItems = Array.from(itemRecapMap.values()).sort((a, b) =>
+      (a.productName || '').localeCompare(b.productName || '')
+    );
+
+    const doc = new jsPDF({
+      orientation: 'p',
+      unit: 'mm',
+      format: 'a4'
+    });
+
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const margin = 14;
+    const totalPagesExp = '{total_pages_count_string}';
+    const logoInfo = await loadLogoDataUrl();
+
+    // KOP SURAT PERUSAHAAN
+    let logoWidthMm = 0;
+    if (logoInfo) {
+      try {
+        const maxH = 18;
+        const ratio = logoInfo.width / logoInfo.height;
+        logoWidthMm = Math.min(30, maxH * ratio);
+        const logoHeightMm = logoWidthMm / ratio;
+        const logoY = 9 + (maxH - logoHeightMm) / 2;
+        doc.addImage(logoInfo.dataUrl, 'PNG', margin, logoY, logoWidthMm, logoHeightMm);
+      } catch {
+        logoWidthMm = 0;
+      }
+    }
+
+    const textCenterX = logoWidthMm > 0 ? (margin + logoWidthMm + (pageWidth - margin)) / 2 : pageWidth / 2;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.setTextColor(15, 23, 42);
+    doc.text('PT. BOUNTY SEGAR INDONESIA', textCenterX, 15.5, { align: 'center' });
+
+    doc.setFontSize(9.5);
+    doc.setTextColor(220, 38, 38);
+    doc.text('DRY WAREHOUSE MANAGEMENT SYSTEM', textCenterX, 20.5, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Divisi Logistik & Gudang  |  Formulir Resmi Stock Opname Fisik', textCenterX, 25, { align: 'center' });
+
+    // Garis ganda kop surat
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.7);
+    doc.line(margin, 29.5, pageWidth - margin, 29.5);
+    doc.setDrawColor(220, 38, 38);
+    doc.setLineWidth(0.3);
+    doc.line(margin, 30.8, pageWidth - margin, 30.8);
+
+    // Judul Dokumen
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text('FORMULIR STOCK OPNAME (REKAP PER ITEM)', pageWidth / 2, 37.5, { align: 'center' });
+
+    const now = new Date();
+    const todayStr = now.toISOString().split('T')[0];
+    const printedAt = now.toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Tanggal Cetak: ${printedAt}`, margin, 43.5);
+    doc.text(`Petugas: ${currentUser.username.toUpperCase()}`, pageWidth / 2, 43.5, { align: 'center' });
+    doc.text(`Total Item: ${recapItems.length} SKU`, pageWidth - margin, 43.5, { align: 'right' });
+
+    const tableBody = recapItems.map((item, idx) => [
+      idx + 1,
+      item.productId,
+      item.productName,
+      item.totalStock.toLocaleString('id-ID'),
+      item.unit,
+      '',
+      ''
+    ]);
+
+    autoTable(doc, {
+      head: [['No', 'Kode', 'Nama Item', 'Stock Hari Ini', 'Satuan', 'Stok Aktual', 'Keterangan']],
+      body: tableBody,
+      startY: 47,
+      theme: 'grid',
+      showHead: 'everyPage',
+      margin: { top: 18, bottom: 18, left: margin, right: margin },
+      headStyles: {
+        fillColor: [15, 23, 42],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 8,
+        halign: 'center'
+      },
+      styles: {
+        fontSize: 8,
+        cellPadding: 2.6,
+        valign: 'middle',
+        textColor: [15, 23, 42],
+        lineColor: [203, 213, 225],
+        lineWidth: 0.2
+      },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 10 },
+        1: { halign: 'center', cellWidth: 20 },
+        2: { halign: 'left' },
+        3: { halign: 'right', cellWidth: 24, fontStyle: 'bold' },
+        4: { halign: 'center', cellWidth: 16 },
+        5: { halign: 'center', cellWidth: 22 },
+        6: { halign: 'left', cellWidth: 24 }
+      },
+      alternateRowStyles: {
+        fillColor: [248, 250, 252]
+      },
+      didDrawPage: () => {
+        const pageNumber = (doc as any).internal.getNumberOfPages();
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(148, 163, 184);
+        doc.text(
+          `PT. Bounty Segar Indonesia - Dry Warehouse System`,
+          margin,
+          pageHeight - 8
+        );
+        doc.text(
+          `Halaman ${pageNumber} dari ${totalPagesExp}`,
+          pageWidth - margin,
+          pageHeight - 8,
+          { align: 'right' }
+        );
+      }
+    });
+
+    // Blok tanda tangan di akhir tabel
+    const finalY = (doc as any).lastAutoTable?.finalY || 47;
+    let signY = finalY + 12;
+    if (signY + 28 > pageHeight - 15) {
+      doc.addPage();
+      signY = 25;
+    }
+
+    const colWidth = (pageWidth - margin * 2) / 3;
+    const labels = ['Dilaksanakan Oleh,', 'Diperiksa Oleh,', 'Mengetahui,'];
+    const roles = ['Petugas Opname', 'Admin Gudang / PPIC', 'Supervisor / Kepala Gudang'];
+
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    labels.forEach((label, i) => {
+      const cx = margin + colWidth * i + colWidth / 2;
+      doc.setFont('helvetica', 'normal');
+      doc.text(label, cx, signY, { align: 'center' });
+      doc.setFont('helvetica', 'bold');
+      doc.text('( .............................. )', cx, signY + 18, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.text(roles[i], cx, signY + 23, { align: 'center' });
+      doc.setFontSize(8);
+    });
+
+    if (typeof (doc as any).putTotalPages === 'function') {
+      (doc as any).putTotalPages(totalPagesExp);
+    }
+
+    doc.save(`Form_Stock_Opname_Rekap_${todayStr}.pdf`);
+  };
+
   return (
     <div className="space-y-4 animate-in fade-in duration-500">
       {showScanner && (
@@ -474,6 +707,13 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
             className="flex-1 md:flex-none bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-3 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-sm transition-all active:scale-95 disabled:opacity-40 whitespace-nowrap"
           >
             <FileSpreadsheet size={16} /> Download XLSX
+          </button>
+          <button
+            onClick={handleDownloadOpnamePDF}
+            disabled={filteredGroups.length === 0}
+            className="flex-1 md:flex-none bg-red-700 hover:bg-red-800 text-white px-4 py-3 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-sm transition-all active:scale-95 disabled:opacity-40 whitespace-nowrap"
+          >
+            <FileText size={16} /> Download PDF
           </button>
           <button className="bg-slate-100 text-slate-600 p-3 rounded-2xl flex items-center justify-center">
             <Filter size={16} />
