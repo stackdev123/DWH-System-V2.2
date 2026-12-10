@@ -47,6 +47,13 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
   const [isVerifying, setIsVerifying] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [editForm, setEditForm] = useState({ qty: 0, note: '', recipient: '' });
+  const [initialEditModal, setInitialEditModal] = useState<{
+    productId: string;
+    productName: string;
+    currentMasterInitial: number;
+    currentPeriodOpening: number;
+    newMasterInitial: number;
+  } | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const isSuperAdmin = currentUser.role === 'SuperAdmin';
@@ -568,8 +575,98 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
     } catch (err) { setVerifyError("Gagal memproses aksi."); } finally { setIsVerifying(false); }
   };
 
+  const openInitialEditModal = (code: string, openingStock: number) => {
+    if (!isSuperAdmin) return;
+    const prod = products.find(p => p.id === code);
+    if (!prod) return;
+    const masterInit = Number(prod.initialStock) || 0;
+    setInitialEditModal({
+      productId: prod.id,
+      productName: prod.name,
+      currentMasterInitial: masterInit,
+      currentPeriodOpening: openingStock,
+      newMasterInitial: masterInit
+    });
+    setVerifyPassword('');
+    setVerifyError(null);
+  };
+
+  const handleSaveInitialStock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!initialEditModal || isVerifying) return;
+    setIsVerifying(true);
+    setVerifyError(null);
+    try {
+      const isValid = await db.verifyPassword(currentUser.username, verifyPassword);
+      if (!isValid) {
+        setVerifyError("Password verifikasi salah.");
+        setIsVerifying(false);
+        return;
+      }
+      await db.updateInitialStock(initialEditModal.productId, Number(initialEditModal.newMasterInitial) || 0);
+      if (onRefresh) await onRefresh();
+      setInitialEditModal(null);
+      setVerifyPassword('');
+    } catch (err: any) {
+      setVerifyError(err?.message || "Gagal memperbarui stok awal.");
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
   return (
     <div className="space-y-4 pb-20">
+
+      {/* SuperAdmin Edit Stok Awal Modal */}
+      {initialEditModal && (
+        <div className="fixed inset-0 z-[500] flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+          <div className="bg-white rounded-[2.5rem] shadow-2xl p-8 max-w-sm w-full border border-slate-100 animate-in zoom-in-95">
+            <div className="flex flex-col items-center text-center mb-6">
+              <div className="w-16 h-16 rounded-2xl flex items-center justify-center mb-4 shadow-inner bg-indigo-50 text-indigo-600">
+                <Edit3 size={32} />
+              </div>
+              <h3 className="text-xl font-black text-slate-900 uppercase tracking-tighter">Edit Stok Awal</h3>
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-2 px-2 leading-relaxed">
+                {initialEditModal.productName} <br />
+                <span className="font-mono text-indigo-600">[{initialEditModal.productId}]</span>
+              </p>
+            </div>
+
+            <form onSubmit={handleSaveInitialStock} className="space-y-4">
+              <div className="space-y-3 p-4 bg-slate-50 rounded-2xl border border-slate-100">
+                <div>
+                  <label className="block text-[8px] font-black text-slate-400 uppercase mb-1 ml-1">Stok Awal Master (Database)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    className="w-full p-2.5 bg-white border border-indigo-200 rounded-xl font-black text-sm text-slate-900 outline-none"
+                    value={initialEditModal.newMasterInitial}
+                    onChange={e => setInitialEditModal({ ...initialEditModal, newMasterInitial: parseFloat(e.target.value) || 0 })}
+                  />
+                </div>
+                <div className="text-[9px] font-bold text-slate-500 flex justify-between px-1 pt-1 border-t border-slate-200/70">
+                  <span>Estimasi Awal Periode ({startDate}):</span>
+                  <span className="font-black text-indigo-700">
+                    {(initialEditModal.currentPeriodOpening + ((Number(initialEditModal.newMasterInitial) || 0) - initialEditModal.currentMasterInitial)).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              <div className="relative">
+                <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+                <input type="password" autoFocus className="w-full bg-slate-50 border border-slate-200 rounded-2xl py-4 pl-12 pr-4 text-slate-900 font-bold outline-none" placeholder="Verifikasi Password SuperAdmin..." value={verifyPassword} onChange={e => setVerifyPassword(e.target.value)} />
+              </div>
+              {verifyError && <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-100 rounded-xl text-red-600 text-[10px] font-bold uppercase"><ShieldAlert size={14} /> {verifyError}</div>}
+              <div className="flex flex-col gap-3">
+                <button type="submit" disabled={isVerifying || !verifyPassword} className="w-full py-4 text-white rounded-2xl font-black uppercase text-[11px] tracking-[0.2em] shadow-xl transition-all flex items-center justify-center gap-2 disabled:opacity-50 bg-indigo-600 hover:bg-indigo-700">
+                  {isVerifying ? <RefreshCw className="animate-spin" size={16} /> : <Check size={16} />} SIMPAN STOK AWAL
+                </button>
+                <button type="button" onClick={() => setInitialEditModal(null)} className="w-full py-3 text-slate-400 font-black uppercase text-[10px] tracking-widest hover:bg-slate-50 rounded-xl">BATAL</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* SuperAdmin Modification Modal */}
       {secureAction && (
@@ -779,7 +876,21 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
                     <td className="border border-slate-200 px-4 py-3 font-mono">{row.code}</td>
                     <td className="border border-slate-200 px-4 py-3 text-left uppercase truncate">{row.name}</td>
                     <td className="border border-slate-200 px-4 py-3 text-slate-400">{row.uom}</td>
-                    <td className="border border-slate-200 px-4 py-3 bg-slate-50">{row.openingStock.toLocaleString()}</td>
+                    <td className="border border-slate-200 px-4 py-3 bg-slate-50">
+                      <div className="inline-flex items-center justify-center gap-1.5">
+                        <span>{row.openingStock.toLocaleString()}</span>
+                        {isSuperAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => openInitialEditModal(row.code, row.openingStock)}
+                            title="Edit Stok Awal (SuperAdmin)"
+                            className="p-1 text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 rounded transition-colors"
+                          >
+                            <Edit3 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td className="border border-slate-200 px-4 py-3 text-emerald-600">+{row.inRange.toLocaleString()}</td>
                     <td className="border border-slate-200 px-4 py-3 text-red-600">-{row.outRange.toLocaleString()}</td>
                     <td className="border border-slate-200 px-4 py-3 bg-slate-50 font-black">{row.stockEnd.toLocaleString()}</td>
@@ -800,7 +911,22 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
                   <span className="text-[9px] font-black text-slate-500 bg-slate-100 px-2.5 py-0.5 rounded-lg border border-slate-200">{row.uom}</span>
                 </div>
                 <div className="grid grid-cols-4 gap-2 pt-3 border-t border-slate-50">
-                  <div className="flex flex-col"><span className="text-[7px] font-black text-slate-400 uppercase">Awal</span><span className="text-[10px] font-bold text-slate-700">{row.openingStock.toLocaleString()}</span></div>
+                  <div className="flex flex-col">
+                    <span className="text-[7px] font-black text-slate-400 uppercase">Awal</span>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-bold text-slate-700">{row.openingStock.toLocaleString()}</span>
+                      {isSuperAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openInitialEditModal(row.code, row.openingStock)}
+                          title="Edit Stok Awal (SuperAdmin)"
+                          className="text-indigo-600 p-0.5"
+                        >
+                          <Edit3 size={11} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <div className="flex flex-col"><span className="text-[7px] font-black text-slate-400 uppercase">In</span><span className="text-[10px] font-bold text-emerald-600">+{row.inRange.toLocaleString()}</span></div>
                   <div className="flex flex-col"><span className="text-[7px] font-black text-slate-400 uppercase">Out</span><span className="text-[10px] font-bold text-red-600">-{row.outRange.toLocaleString()}</span></div>
                   <div className="flex flex-col items-end"><span className="text-[7px] font-black text-slate-400 uppercase">Saldo</span><span className="text-[11px] font-black text-slate-900">{row.stockEnd.toLocaleString()}</span></div>

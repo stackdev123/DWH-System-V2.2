@@ -38,7 +38,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, inventory, logs, curren
   const [previewSticker, setPreviewSticker] = useState<LabelData | null>(null);
   const [stickerScale, setStickerScale] = useState(0.85);
 
-  const [manageForm, setManageForm] = useState({ safetyStock: 0, adjustQty: 0, adjustNote: '' });
+  const [manageForm, setManageForm] = useState({ safetyStock: 0, initialStock: 0, adjustQty: 0, adjustNote: '' });
   const [isAdminSubmitting, setIsAdminSubmitting] = useState(false);
 
   const [extendModal, setExtendModal] = useState<{ item: StockItem } | null>(null);
@@ -47,6 +47,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, inventory, logs, curren
   const [extendError, setExtendError] = useState<string | null>(null);
 
   const isViewer = currentUser.role === 'Viewer';
+  const isSuperAdmin = currentUser.role === 'SuperAdmin';
   const isAdminOrSuper = currentUser.role === 'Admin' || currentUser.role === 'SuperAdmin' || currentUser.role === 'AdminPPIC' || currentUser.username.toLowerCase() === 'adminppic';
   // Hanya AdminPPIC (atau SuperAdmin) yang dapat melihat halaman projection stock, Admin biasa tidak bisa
   const canAccessProjection = currentUser.role === 'AdminPPIC' || currentUser.username.toLowerCase() === 'adminppic' || currentUser.role === 'SuperAdmin';
@@ -75,6 +76,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, inventory, logs, curren
     if (selectedProduct) {
       setManageForm({
         safetyStock: selectedProduct.safetyStock || 0,
+        initialStock: selectedProduct.initialStock || 0,
         adjustQty: 0,
         adjustNote: ''
       });
@@ -213,13 +215,20 @@ const Inventory: React.FC<InventoryProps> = ({ products, inventory, logs, curren
       if (manageForm.safetyStock !== (selectedProduct.safetyStock || 0)) {
         await db.upsertProduct({ ...selectedProduct, safetyStock: manageForm.safetyStock });
       }
+      const oldInitial = Number(selectedProduct.initialStock) || 0;
+      const newInitial = Number(manageForm.initialStock) || 0;
+      let deltaInitial = 0;
+      if (isSuperAdmin && newInitial !== oldInitial) {
+        await db.updateInitialStock(selectedProduct.id, newInitial);
+        deltaInitial = newInitial - oldInitial;
+      }
       if (manageForm.adjustQty !== 0) {
         if (!manageForm.adjustNote.trim()) {
           alert("Alasan penyesuaian stok harus diisi.");
           setIsAdminSubmitting(false);
           return;
         }
-        const currentQty = selectedProduct.stockToday || 0;
+        const currentQty = (selectedProduct.stockToday || 0) + deltaInitial;
         const newQty = currentQty + manageForm.adjustQty;
         const group = inventory.find(s => s.productId === selectedProduct.id && s.status === ItemStatus.IN_STOCK);
         const correctionItem: StockItem = group ? { ...group } : {
@@ -237,7 +246,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, inventory, logs, curren
         if (onAdjust) await onAdjust(correctionItem, newQty, `[ADMIN FIX] ${manageForm.adjustNote}`);
       }
       setSelectedProduct(null);
-      if (onRefresh) onRefresh();
+      if (onRefresh) await onRefresh();
     } catch (e) {
       alert("Gagal memperbarui data.");
     } finally {
@@ -590,9 +599,12 @@ const Inventory: React.FC<InventoryProps> = ({ products, inventory, logs, curren
               {!isViewer && isAdminOrSuper && (
                 <div className="m-4 p-4 bg-white rounded-3xl border border-slate-200 space-y-3 shadow-sm">
                   <h4 className="text-[8px] font-black text-slate-900 uppercase tracking-widest flex items-center gap-2"><Settings2 size={12} className="text-blue-600" /> Alat Admin</h4>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1"><label className="text-[7px] font-black text-slate-400 uppercase block ml-1">Safety</label><input type="number" className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[10px] font-black outline-none" value={manageForm.safetyStock} onChange={(e) => setManageForm({ ...manageForm, safetyStock: parseInt(e.target.value) || 0 })} /></div>
-                    <div className="space-y-1"><label className="text-[7px] font-black text-slate-400 uppercase block ml-1">Koreksi (+/-)</label><input type="number" className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[10px] font-black outline-none" value={manageForm.adjustQty} onChange={(e) => setManageForm({ ...manageForm, adjustQty: parseFloat(e.target.value) || 0 })} /></div>
+                  <div className={`grid ${isSuperAdmin ? 'grid-cols-3' : 'grid-cols-2'} gap-2`}>
+                    <div className="space-y-1"><label className="text-[7px] font-black text-slate-400 uppercase block ml-1">Safety</label><input type="number" step="0.01" className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[10px] font-black outline-none" value={manageForm.safetyStock} onChange={(e) => setManageForm({ ...manageForm, safetyStock: parseFloat(e.target.value) || 0 })} /></div>
+                    {isSuperAdmin && (
+                      <div className="space-y-1"><label className="text-[7px] font-black text-indigo-600 uppercase block ml-1">Stok Awal</label><input type="number" step="0.01" className="w-full px-3 py-2 bg-indigo-50/70 border border-indigo-200 rounded-xl text-[10px] font-black text-indigo-900 outline-none" value={manageForm.initialStock} onChange={(e) => setManageForm({ ...manageForm, initialStock: parseFloat(e.target.value) || 0 })} /></div>
+                    )}
+                    <div className="space-y-1"><label className="text-[7px] font-black text-slate-400 uppercase block ml-1">Koreksi (+/-)</label><input type="number" step="0.01" className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[10px] font-black outline-none" value={manageForm.adjustQty} onChange={(e) => setManageForm({ ...manageForm, adjustQty: parseFloat(e.target.value) || 0 })} /></div>
                   </div>
                   {manageForm.adjustQty !== 0 && <input type="text" placeholder="Alasan..." className="w-full px-3 py-2 bg-blue-50 border border-blue-100 rounded-xl text-[10px] font-bold outline-none" value={manageForm.adjustNote} onChange={(e) => setManageForm({ ...manageForm, adjustNote: e.target.value })} />}
                   <button onClick={handleAdminUpdate} disabled={isAdminSubmitting} className="w-full py-3 bg-slate-900 text-white rounded-xl font-black uppercase text-[9px] tracking-widest flex items-center justify-center gap-2 active:scale-95 transition-all">

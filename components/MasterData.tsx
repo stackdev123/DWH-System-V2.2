@@ -37,6 +37,7 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
   const units = ["Kg", "Pcs", "Roll", "Pack", "Karton", "Liter", "Lembar"];
 
   const isAdminOrSuper = currentUser.role === 'Admin' || currentUser.role === 'SuperAdmin';
+  const isSuperAdmin = currentUser.role === 'SuperAdmin';
 
   const getCategoryChar = (category: string) => {
     switch (category) {
@@ -97,7 +98,11 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
     if (product.id && product.id.length >= 3) {
       setOrigin(product.id[2] as 'I' | 'E');
     }
-    setFormData({ ...product, isActive: product.isActive !== false });
+    setFormData({
+      ...product,
+      initialStock: product.initialStock ?? 0,
+      isActive: product.isActive !== false
+    });
     setIsModalOpen(true);
   };
 
@@ -145,7 +150,28 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
     
     setIsSubmitting(true);
     try {
-      await db.upsertProduct(formData as Product);
+      const nextInitialStock = isSuperAdmin
+        ? (Number(formData.initialStock) || 0)
+        : (Number(editingProduct?.initialStock) || 0);
+
+      const payload: Product = {
+        ...(formData as Product),
+        initialStock: nextInitialStock,
+        stockToday: editingProduct
+          ? (editingProduct.stockToday || 0)
+          : nextInitialStock
+      };
+
+      await db.upsertProduct(payload);
+
+      if (
+        editingProduct &&
+        isSuperAdmin &&
+        nextInitialStock !== (Number(editingProduct.initialStock) || 0)
+      ) {
+        await db.updateInitialStock(editingProduct.id, nextInitialStock);
+      }
+
       await onRefresh();
       setIsModalOpen(false);
     } catch (err) {
@@ -247,9 +273,27 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
                 </div>
                 <div>
                   <label className="block text-[10px] font-black text-slate-400 uppercase mb-1 tracking-widest">Safety Stock</label>
-                  <input type="number" className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold text-red-600 outline-none" value={formData.safetyStock} onChange={e => setFormData({ ...formData, safetyStock: parseFloat(e.target.value) || 0 })} />
+                  <input type="number" step="0.01" className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold text-red-600 outline-none" value={formData.safetyStock} onChange={e => setFormData({ ...formData, safetyStock: parseFloat(e.target.value) || 0 })} />
                 </div>
               </div>
+
+              {isSuperAdmin && (
+                <div className="p-4 bg-indigo-50/70 border border-indigo-200 rounded-2xl space-y-1.5">
+                  <label className="block text-[10px] font-black text-indigo-700 uppercase tracking-widest">
+                    Stok Awal (SuperAdmin)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    className="w-full p-3.5 bg-white border border-indigo-200 rounded-xl font-black text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500/30"
+                    value={formData.initialStock ?? 0}
+                    onChange={e => setFormData({ ...formData, initialStock: parseFloat(e.target.value) || 0 })}
+                  />
+                  <p className="text-[9px] font-bold text-indigo-600/80">
+                    Mengubah stok awal akan otomatis menghitung ulang stok akhir berdasarkan seluruh riwayat mutasi.
+                  </p>
+                </div>
+              )}
 
               {isAdminOrSuper && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between">
@@ -320,6 +364,7 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
                   <th className="px-8 py-5">Nama Produk</th>
                   <th className="px-8 py-5">Kategori</th>
                   <th className="px-8 py-5 text-center">Unit</th>
+                  {isSuperAdmin && <th className="px-8 py-5 text-right">Stok Awal</th>}
                   <th className="px-8 py-5 text-center">Aktif</th>
                   <th className="px-8 py-5 text-center">Aksi</th>
                 </tr>
@@ -333,6 +378,11 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
                       <span className="bg-slate-100 text-slate-600 px-3 py-1 rounded-full text-[9px] font-black uppercase">{p.category}</span>
                     </td>
                     <td className="px-8 py-5 text-center font-bold text-slate-400 uppercase">{p.unit}</td>
+                    {isSuperAdmin && (
+                      <td className="px-8 py-5 text-right font-black text-indigo-700">
+                        {Number(p.initialStock || 0).toLocaleString('id-ID')}
+                      </td>
+                    )}
                     <td className="px-8 py-5 text-center">
                        {isAdminOrSuper ? (
                          <button 
@@ -369,6 +419,11 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
                   <div className="flex flex-wrap items-center gap-2 mt-1">
                     <span className="text-[8px] font-mono font-bold text-red-600 uppercase tracking-widest">{p.id}</span>
                     <span className="text-[7px] font-black text-slate-400 uppercase tracking-widest bg-slate-100 px-2 py-0.5 rounded-full">{p.category}</span>
+                    {isSuperAdmin && (
+                      <span className="text-[7px] font-black text-indigo-700 uppercase tracking-widest bg-indigo-50 px-2 py-0.5 rounded-full">
+                        Awal: {Number(p.initialStock || 0).toLocaleString('id-ID')}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="flex gap-3 items-center shrink-0">
