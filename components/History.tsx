@@ -11,6 +11,7 @@ import { toJpeg } from 'html-to-image';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { db } from '../services/database.ts';
+import { usePlant } from '../contexts/PlantContext.tsx';
 
 interface HistoryProps {
   logs: LogEntry[];
@@ -22,6 +23,7 @@ interface HistoryProps {
 }
 
 const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, onRefresh }) => {
+  const { activePlant, activePlantInfo } = usePlant();
   const [activeTab, setActiveTab] = useState<'all' | 'stockCard' | 'report'>('all');
   const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({});
   const [stockCardSubTab, setStockCardSubTab] = useState<'detail' | 'rekap'>('detail');
@@ -352,7 +354,7 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Rekap Mutasi");
-    XLSX.writeFile(wb, `Rekap_Mutasi_${startDate}_ke_${endDate}.xlsx`);
+    XLSX.writeFile(wb, `Rekap_Mutasi_${activePlant || 'PLANT'}_${startDate}_ke_${endDate}.xlsx`);
   };
 
   const downloadBukuMutasiExcel = () => {
@@ -378,7 +380,7 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Buku Mutasi");
-    XLSX.writeFile(wb, `Buku_Mutasi_${bukuMutasiStartDate}_ke_${bukuMutasiEndDate}.xlsx`);
+    XLSX.writeFile(wb, `Buku_Mutasi_${activePlant || 'PLANT'}_${bukuMutasiStartDate}_ke_${bukuMutasiEndDate}.xlsx`);
   };
 
   const handleDownloadPDF = () => {
@@ -403,7 +405,7 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
       pdf.setFontSize(7);
       pdf.setFont('helvetica', 'bold');
       pdf.setTextColor(220, 38, 38);
-      pdf.text("BOUNTY SEGAR INDONESIA - DRY WAREHOUSE SYSTEM", pageWidth / 2, yPos + 21, { align: 'center' });
+      pdf.text(`BOUNTY SEGAR INDONESIA - DRY WAREHOUSE SYSTEM (${(activePlantInfo?.label || '').toUpperCase()})`, pageWidth / 2, yPos + 21, { align: 'center' });
 
       yPos += 28;
 
@@ -472,7 +474,7 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
 
         yPos += 7;
       });
-      pdf.save(`Rekap_Mutasi_${startDate}_ke_${endDate}.pdf`);
+      pdf.save(`Rekap_Mutasi_${activePlant || 'PLANT'}_${startDate}_ke_${endDate}.pdf`);
 
     } else if (activeTab === 'stockCard' && selectedProductId) {
       const prod = products.find(p => p.id === selectedProductId);
@@ -542,7 +544,7 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
           yPos += 8;
         });
       }
-      pdf.save(`Kartu_Stok_${prodName}_${startDate}.pdf`);
+      pdf.save(`Kartu_Stok_${activePlant || 'PLANT'}_${prodName}_${startDate}.pdf`);
     }
   };
 
@@ -725,7 +727,8 @@ const History: React.FC<HistoryProps> = ({ logs, products, stock, currentUser, o
         <div ref={reportExportRef} className="bg-white p-12 w-[1000px]">
           <div className="text-center mb-10">
             <h1 className="text-3xl font-black text-slate-900 uppercase tracking-tighter">Rekapitulasi Mutasi Barang Dry Warehouse</h1>
-            <p className="text-sm font-bold text-slate-400 uppercase tracking-widest mt-2">Periode: {startDate} s/d {endDate}</p>
+            <p className="text-sm font-bold text-red-600 uppercase tracking-widest mt-1">{activePlantInfo?.label || '-'}</p>
+            <p className="text-sm font-bold text-slate-400 uppercase tracking-widest mt-1">Periode: {startDate} s/d {endDate}</p>
             <div className="w-24 h-1.5 bg-red-600 mx-auto mt-4 rounded-full"></div>
           </div>
           <table className="w-full text-center text-xs border-collapse border border-slate-900">

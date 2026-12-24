@@ -42,10 +42,17 @@ const LabelPreview: React.FC<LabelPreviewProps> = ({ data, scale = 1, className 
       }}
     >
       {/* Header: Item Name + Batch Code */}
-      <div className="w-full border-b-2 border-black flex items-center justify-center bg-white px-1" style={{ height: '0.8cm' }}>
+      <div className="w-full border-b-2 border-black flex items-center justify-center bg-white px-2 relative" style={{ height: '0.8cm' }}>
+        {data.plantCode && (
+          <span className="absolute left-1.5 top-1/2 -translate-y-1/2 font-mono font-black text-[9px] border border-black px-1 py-0.2 leading-tight uppercase">
+            {data.plantCode}
+          </span>
+        )}
         <h1 className="font-bold uppercase text-center leading-none w-full line-clamp-1 flex flex-col items-center justify-center" style={{ fontSize: '13px' }}>
-          <span className="line-clamp-1 px-1">{data.item.name || "Item Name"}</span>
-          <span className="font-mono text-[10px] font-normal mt-0.5 leading-none">({data.item.batchCode || "-"})</span>
+          <span className="line-clamp-1 px-6">{data.item.name || "Item Name"}</span>
+          <span className="font-mono text-[10px] font-normal mt-0.5 leading-none">
+            ({data.item.batchCode || "-"}{data.plantName ? ` • ${data.plantName.toUpperCase()}` : ''})
+          </span>
         </h1>
       </div>
 

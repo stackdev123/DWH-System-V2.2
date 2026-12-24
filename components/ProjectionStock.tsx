@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Product, StockItem, LogEntry, User } from '../types.ts';
+import { usePlant } from '../contexts/PlantContext.tsx';
+import { getPlantStorageKeys } from '../services/plantConfig.ts';
 import {
     TrendingDown, Calendar, Timer, ShoppingCart, Calculator,
     FileSpreadsheet, Copy, Check, RotateCcw, AlertTriangle,
@@ -15,8 +17,6 @@ interface ProjectionStockProps {
     onRefresh?: () => void;
 }
 
-const STORAGE_PR_KEY = 'bsi_dwh_packaging_pr_plan';
-
 export const ProjectionStock: React.FC<ProjectionStockProps> = ({
     products,
     inventory,
@@ -24,16 +24,22 @@ export const ProjectionStock: React.FC<ProjectionStockProps> = ({
     currentUser,
     onRefresh
 }) => {
+    const { activePlant, activePlantInfo } = usePlant();
+    const prStorageKey = activePlant
+        ? getPlantStorageKeys(activePlant, currentUser.id ?? currentUser.username).prPlan
+        : null;
+
     const [searchTerm, setSearchTerm] = useState('');
     const [statusFilter, setStatusFilter] = useState<'ALL' | 'CRITICAL' | 'WARNING' | 'SAFE' | 'WITH_PR' | 'EMPTY'>('ALL');
     const [periodDays, setPeriodDays] = useState<number>(30); // 7, 14, 30, 60, 90 (3 bulan)
     const [targetCoverWeeks, setTargetCoverWeeks] = useState<number>(4); // default planning target 4 weeks
     const [copiedNotification, setCopiedNotification] = useState(false);
 
-    // PR input quantities state (productId -> planned quantity)
+    // PR input quantities state (productId -> planned quantity) scoped per plant & user
     const [prQuantities, setPrQuantities] = useState<Record<string, number>>(() => {
+        if (!prStorageKey) return {};
         try {
-            const saved = localStorage.getItem(STORAGE_PR_KEY);
+            const saved = localStorage.getItem(prStorageKey);
             if (saved) return JSON.parse(saved);
         } catch (e) {
             console.error("Failed to load PR plan from storage", e);
@@ -41,14 +47,29 @@ export const ProjectionStock: React.FC<ProjectionStockProps> = ({
         return {};
     });
 
+    // Reload PR quantities if plant changes
+    useEffect(() => {
+        if (!prStorageKey) {
+            setPrQuantities({});
+            return;
+        }
+        try {
+            const saved = localStorage.getItem(prStorageKey);
+            setPrQuantities(saved ? JSON.parse(saved) : {});
+        } catch {
+            setPrQuantities({});
+        }
+    }, [prStorageKey]);
+
     // Persist PR quantities whenever changed
     useEffect(() => {
+        if (!prStorageKey) return;
         try {
-            localStorage.setItem(STORAGE_PR_KEY, JSON.stringify(prQuantities));
+            localStorage.setItem(prStorageKey, JSON.stringify(prQuantities));
         } catch (e) {
             console.error("Failed to save PR plan to storage", e);
         }
-    }, [prQuantities]);
+    }, [prQuantities, prStorageKey]);
 
     const handlePrChange = (productId: string, val: string) => {
         const num = parseFloat(val);
@@ -301,7 +322,7 @@ export const ProjectionStock: React.FC<ProjectionStockProps> = ({
         const encodedUri = encodeURI(csvContent);
         const link = document.createElement("a");
         link.setAttribute("href", encodedUri);
-        link.setAttribute("download", `PR_Packaging_Planning_${new Date().toISOString().split('T')[0]}.csv`);
+        link.setAttribute("download", `PR_Packaging_${activePlant || 'PLANT'}_${new Date().toISOString().split('T')[0]}.csv`);
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -315,7 +336,7 @@ export const ProjectionStock: React.FC<ProjectionStockProps> = ({
             return;
         }
 
-        let text = `*RENCANA PURCHASE REQUEST (PR) PACKAGING*\nTanggal: ${new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}\nBasis Rata-rata: ${periodDays} Hari Terakhir\n\n`;
+        let text = `*RENCANA PURCHASE REQUEST (PR) PACKAGING - ${(activePlantInfo?.label || '').toUpperCase()}*\nTanggal: ${new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}\nBasis Rata-rata: ${periodDays} Hari Terakhir\n\n`;
         itemsWithPr.forEach((item, index) => {
             text += `${index + 1}. [${item.product.id}] ${item.product.name}\n`;
             text += `   - Stok Sekarang: ${item.currentStock.toLocaleString()} ${item.product.unit} (${item.currentWeekCover === 999 ? 'Stagnan' : item.currentWeekCover.toFixed(1) + ' Wk Cover'})\n`;

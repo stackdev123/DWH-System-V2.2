@@ -2,6 +2,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { SimpleItem, SimpleTransaction, User } from '../types.ts';
 import { db, supabase } from '../services/database.ts';
+import { usePlant } from '../contexts/PlantContext.tsx';
+import { getPlantTables, getRealtimeChannelName, SHARED_CATALOG_TABLES } from '../services/plantConfig.ts';
 import {
   Package, History,
   FileSpreadsheet, Search, User as UserIcon,
@@ -19,6 +21,8 @@ interface SimpleInventoryModuleProps {
 }
 
 const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, currentUser }) => {
+  const { activePlant, activePlantInfo } = usePlant();
+  const reqIdRef = useRef(0);
   const isHRGAMode = module === 'GA' || module === 'HR';
   const [subModule, setSubModule] = useState<'GA' | 'HR'>(module === 'HR' ? 'HR' : 'GA');
 
@@ -67,15 +71,30 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
     'Kg', 'Gram', 'Liter', 'Meter'
   ], []);
 
-  // Custom units saved by users
+  // Custom units saved by users (scoped per plant)
+  const customUnitsKey = activePlant ? `bsi_dwh_${activePlant}_simple_custom_units` : null;
   const [customUnits, setCustomUnits] = useState<string[]>(() => {
+    if (!customUnitsKey) return [];
     try {
-      const saved = localStorage.getItem('simple_inventory_custom_units');
+      const saved = localStorage.getItem(customUnitsKey);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
     }
   });
+
+  useEffect(() => {
+    if (!customUnitsKey) {
+      setCustomUnits([]);
+      return;
+    }
+    try {
+      const saved = localStorage.getItem(customUnitsKey);
+      setCustomUnits(saved ? JSON.parse(saved) : []);
+    } catch {
+      setCustomUnits([]);
+    }
+  }, [customUnitsKey]);
 
   const [showAddUnitModal, setShowAddUnitModal] = useState(false);
   const [newUnitName, setNewUnitName] = useState('');
@@ -118,7 +137,9 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
       const updated = [...customUnits, finalUnit];
       setCustomUnits(updated);
       try {
-        localStorage.setItem('simple_inventory_custom_units', JSON.stringify(updated));
+        if (customUnitsKey) {
+          localStorage.setItem(customUnitsKey, JSON.stringify(updated));
+        }
       } catch (e) {
         console.error('Failed to save custom unit', e);
       }
@@ -145,13 +166,17 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
     [form.name, masterItems]);
 
   const loadData = async (forceFresh = false) => {
+    if (!activePlant) return;
+    const opPlant = activePlant;
+    const reqId = ++reqIdRef.current;
     setIsLoading(true);
     const targetModule = isHRGAMode ? subModule : module;
     try {
       const [items, txs] = await Promise.all([
-        db.getSimpleItems(targetModule),
-        db.getSimpleTransactions(targetModule, forceFresh)
+        db.getSimpleItems(targetModule, forceFresh, opPlant),
+        db.getSimpleTransactions(targetModule, forceFresh, opPlant)
       ]);
+      if (reqId !== reqIdRef.current) return;
       setMasterItems(items);
       setTransactions(prev => {
         const txIds = new Set(txs.map(t => t.id));
@@ -167,40 +192,62 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
         return [...pendingLocal, ...txs].sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
       });
     } catch (err) {
+      if (reqId !== reqIdRef.current) return;
       console.error("Gagal loadData simple module:", err);
     } finally {
-      setIsLoading(false);
+      if (reqId === reqIdRef.current) setIsLoading(false);
     }
   };
 
   useEffect(() => {
+    if (!activePlant) return;
+    const opPlant = activePlant;
+    const tables = getPlantTables(opPlant);
+    const targetModule = isHRGAMode ? subModule : module;
+
+    setMasterItems([]);
+    setTransactions([]);
     loadData(true);
 
-    const targetModule = isHRGAMode ? subModule : module;
     const channel = supabase
-      .channel(`rt-simple-${targetModule}-${Date.now()}`)
+      .channel(getRealtimeChannelName(opPlant, `simple-${targetModule}`))
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'simple_transactions' },
+        { event: '*', schema: 'public', table: tables.simpleTransactions },
         (payload) => {
           const mod = (payload.new as any)?.module || (payload.old as any)?.module;
           if (!mod || mod === targetModule) {
-            db.invalidateSimpleTxCache(targetModule);
+            db.invalidateSimpleTxCache(targetModule, opPlant);
             loadData(true);
           }
         }
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'simple_master_items' },
+        { event: '*', schema: 'public', table: tables.simpleMasterItems },
         (payload) => {
           const mod = (payload.new as any)?.module || (payload.old as any)?.module;
           if (!mod || mod === targetModule) {
             loadData(true);
           }
         }
-      )
-      .subscribe();
+      );
+
+    // Katalog bersama: jika aktif di plant non-PWK (BDG), pantau penambahan item baru di katalog simple_master_items
+    if (opPlant !== 'PWK') {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: SHARED_CATALOG_TABLES.simpleMasterItems },
+        (payload) => {
+          const mod = (payload.new as any)?.module || (payload.old as any)?.module;
+          if (!mod || mod === targetModule) {
+            loadData(true);
+          }
+        }
+      );
+    }
+
+    channel.subscribe();
 
     // Auto-refresh fallback setiap 15 detik jika tab browser sedang dibuka/aktif
     const interval = setInterval(() => {
@@ -217,11 +264,12 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
     window.addEventListener('focus', handleFocus);
 
     return () => {
+      reqIdRef.current += 1;
       supabase.removeChannel(channel);
       clearInterval(interval);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [module, subModule, isHRGAMode]);
+  }, [module, subModule, isHRGAMode, activePlant]);
 
   const [successToast, setSuccessToast] = useState<{ message: string; tx: SimpleTransaction } | null>(null);
   const [outStockError, setOutStockError] = useState<string | null>(null);
@@ -316,7 +364,7 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
         note: form.note?.trim() || undefined,
         module: targetModule
       };
-      const savedTx = await db.addSimpleTransaction(tx);
+      const savedTx = await db.addSimpleTransaction(tx, true, activePlant || undefined);
       // Update local transactions state immediately so it renders without delay in both log and sidebar
       setTransactions(prev => [savedTx, ...prev.filter(t => t.id !== savedTx.id)]);
       setForm({ name: '', qty: 0, unit: form.unit || 'Pcs', supplier: '', recipient: '', note: '' });
@@ -381,7 +429,7 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
     const ws = XLSX.utils.json_to_sheet(inventorySummary.map(s => ({ 'Barang': s.name, 'Unit': s.unit, 'Awal': s.opening, 'Masuk': s.in, 'Keluar': s.out, 'Akhir': s.closing })));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Rekap");
-    XLSX.writeFile(wb, `Rekap_${targetLabel}.xlsx`);
+    XLSX.writeFile(wb, `Rekap_${targetLabel}_${activePlant || 'PLANT'}.xlsx`);
   };
 
   const exportPDF = () => {
@@ -403,12 +451,12 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(15);
       doc.setTextColor(15, 23, 42); // slate-900
-      doc.text(`LAPORAN REKAP INVENTARIS ${targetLabel}`, 14, 18);
+      doc.text(`LAPORAN REKAP INVENTARIS ${targetLabel} - ${(activePlantInfo?.label || '').toUpperCase()}`, 14, 18);
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.5);
       doc.setTextColor(100, 116, 139); // slate-500
-      doc.text(`Periode: ${startDate} s/d ${endDate}  |  Dicetak oleh: ${currentUser.username}  |  Waktu Cetak: ${new Date().toLocaleString('id-ID')}`, 14, 24);
+      doc.text(`Plant: ${activePlantInfo?.label || '-'}  |  Periode: ${startDate} s/d ${endDate}  |  Dicetak oleh: ${currentUser.username}  |  Waktu Cetak: ${new Date().toLocaleString('id-ID')}`, 14, 24);
 
       const tableData = inventorySummary.map((s, idx) => [
         idx + 1,
@@ -457,7 +505,7 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
           doc.setTextColor(148, 163, 184); // slate-400
           const pageStr = `Halaman ${data.pageNumber} dari ${totalPagesExp}`;
           doc.text(pageStr, pageWidth - 14, pageHeight - 10, { align: 'right' });
-          doc.text(`Sistem Logistik Internal - PT. BSI (${targetLabel})`, 14, pageHeight - 10);
+          doc.text(`Sistem Logistik Internal - PT. BSI ${activePlantInfo?.label || ''} (${targetLabel})`, 14, pageHeight - 10);
         }
       });
 
@@ -465,7 +513,7 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
         (doc as any).putTotalPages(totalPagesExp);
       }
 
-      doc.save(`Laporan_Rekap_${targetLabel}_${startDate}_sd_${endDate}.pdf`);
+      doc.save(`Laporan_Rekap_${targetLabel}_${activePlant || 'PLANT'}_${startDate}_sd_${endDate}.pdf`);
     } catch (err) {
       console.error(err);
       alert("Gagal membuat PDF Laporan Rekap.");
@@ -489,7 +537,7 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
     })));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Log Transaksi");
-    XLSX.writeFile(wb, `Log_Transaksi_${targetLabel}.xlsx`);
+    XLSX.writeFile(wb, `Log_Transaksi_${targetLabel}_${activePlant || 'PLANT'}.xlsx`);
   };
 
   const exportLogPDF = () => {
@@ -511,12 +559,12 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(15);
       doc.setTextColor(15, 23, 42); // slate-900
-      doc.text(`LOG TRANSAKSI INVENTARIS ${targetLabel}`, 14, 18);
+      doc.text(`LOG TRANSAKSI INVENTARIS ${targetLabel} - ${(activePlantInfo?.label || '').toUpperCase()}`, 14, 18);
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.5);
       doc.setTextColor(100, 116, 139); // slate-500
-      doc.text(`Periode: ${startDate} s/d ${endDate}  |  Dicetak oleh: ${currentUser.username}  |  Waktu Cetak: ${new Date().toLocaleString('id-ID')}`, 14, 24);
+      doc.text(`Plant: ${activePlantInfo?.label || '-'}  |  Periode: ${startDate} s/d ${endDate}  |  Dicetak oleh: ${currentUser.username}  |  Waktu Cetak: ${new Date().toLocaleString('id-ID')}`, 14, 24);
 
       const tableData = filteredTransactions.map((t, idx) => [
         idx + 1,
@@ -582,7 +630,7 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
           doc.setTextColor(148, 163, 184); // slate-400
           const pageStr = `Halaman ${data.pageNumber} dari ${totalPagesExp}`;
           doc.text(pageStr, pageWidth - 14, pageHeight - 10, { align: 'right' });
-          doc.text(`Sistem Logistik Internal - PT. BSI (${targetLabel})`, 14, pageHeight - 10);
+          doc.text(`Sistem Logistik Internal - PT. BSI ${activePlantInfo?.label || ''} (${targetLabel})`, 14, pageHeight - 10);
         }
       });
 
@@ -590,7 +638,7 @@ const SimpleInventoryModule: React.FC<SimpleInventoryModuleProps> = ({ module, c
         (doc as any).putTotalPages(totalPagesExp);
       }
 
-      doc.save(`Log_Transaksi_${targetLabel}_${startDate}_sd_${endDate}.pdf`);
+      doc.save(`Log_Transaksi_${targetLabel}_${activePlant || 'PLANT'}_${startDate}_sd_${endDate}.pdf`);
     } catch (err) {
       console.error(err);
       alert("Gagal membuat PDF Log Transaksi.");

@@ -162,7 +162,11 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
           : nextInitialStock
       };
 
-      await db.upsertProduct(payload);
+      await db.upsertProduct(
+        payload,
+        undefined,
+        editingProduct ? { previousName: editingProduct.name } : undefined
+      );
 
       if (
         editingProduct &&
@@ -193,7 +197,7 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
                 </div>
                 <h3 className="text-xl font-black text-slate-900 uppercase tracking-tighter leading-tight">Keamanan</h3>
                 <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-2 px-4 leading-relaxed">
-                  Masukkan password Anda untuk menghapus <span className="text-red-600">[{deleteConfirmId}]</span>.
+                  Masukkan password Anda untuk menghapus <span className="text-red-600">[{deleteConfirmId}]</span> dari katalog bersama (PWK &amp; BDG).
                 </p>
               </div>
 
@@ -262,6 +266,11 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
               <div>
                 <label className="block text-[10px] font-black text-slate-400 uppercase mb-1 tracking-widest">Nama Produk *</label>
                 <input type="text" autoFocus className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold outline-none" placeholder="Masukkan nama..." value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} required />
+                {editingProduct && (formData.name || '').trim() !== editingProduct.name.trim() && (
+                  <p className="text-[9px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-2 leading-relaxed">
+                    Mengubah nama produk akan otomatis memperbarui riwayat log, stok item, dan pengajuan opname di kedua plant (Purwakarta &amp; Bandung).
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-4">
@@ -337,7 +346,7 @@ const MasterData: React.FC<MasterDataProps> = ({ products, currentUser, onRefres
               <span className="bg-blue-600 text-white px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest shadow-md inline-block w-fit">BOUNTY SEGAR INDONESIA</span>
             </div>
             <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1.5 flex items-center gap-1">
-              Kelola database barang dengan penomoran otomatis
+              Katalog Bersama (PWK &amp; BDG) &bull; Saldo Stok Terpisah Per Plant
             </p>
           </div>
         </div>

@@ -10,6 +10,7 @@ import StockOpname from './StockOpname.tsx';
 import MasterData from './MasterData.tsx';
 import LabelPreview from './LabelPreview.tsx';
 import { db } from '../services/database.ts';
+import { usePlant } from '../contexts/PlantContext.tsx';
 import CameraScanner from './CameraScanner.tsx';
 import ProjectionStock from './ProjectionStock.tsx';
 
@@ -24,6 +25,7 @@ interface InventoryProps {
 }
 
 const Inventory: React.FC<InventoryProps> = ({ products, inventory, logs, currentUser, onAdjust, onBulkAdjust, onRefresh }) => {
+  const { activePlant, activePlantInfo } = usePlant();
   const [filter, setFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -567,7 +569,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, inventory, logs, curren
                         <div className="flex items-center justify-between gap-2 mt-4">
                           {item.note && <div className="flex-1 flex items-center gap-2 px-3 py-2 bg-blue-50/50 rounded-xl"><FileText size={10} className="text-blue-400" /><span className="text-[8px] font-bold text-blue-600 italic truncate">{String(item.note)}</span></div>}
                           {!item.isUnlabeled && (
-                            <button onClick={() => setPreviewSticker({ item: { name: selectedProduct.name, code: item.uniqueId, batchCode: item.batchCode, quantity: item.quantity, unit: selectedProduct.unit }, supplier: item.supplier, arrivalDate: item.arrivalDate, expiryDate: item.expiryDate })} className="flex items-center gap-1.5 px-4 py-2 bg-white border border-slate-200 rounded-xl text-[8px] font-black uppercase shrink-0 hover:bg-slate-50 transition-colors"><Printer size={12} /> Lihat Stiker</button>
+                            <button onClick={() => setPreviewSticker({ item: { name: selectedProduct.name, code: item.uniqueId, batchCode: item.batchCode, quantity: item.quantity, unit: selectedProduct.unit }, supplier: item.supplier, arrivalDate: item.arrivalDate, expiryDate: item.expiryDate, plantCode: activePlant || undefined, plantName: activePlantInfo?.name || undefined })} className="flex items-center gap-1.5 px-4 py-2 bg-white border border-slate-200 rounded-xl text-[8px] font-black uppercase shrink-0 hover:bg-slate-50 transition-colors"><Printer size={12} /> Lihat Stiker</button>
                           )}
                         </div>
                       </div>

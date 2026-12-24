@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Product, StockItem, ItemStatus, User, LogEntry } from '../types.ts';
 import { ClipboardCheck, Save, Search, RotateCcw, RefreshCw, Filter, Clock, CheckCircle, ScanLine, XCircle, ShieldAlert, FileSpreadsheet, FileText, Upload } from 'lucide-react';
-import { db, supabase } from '../services/database.ts';
+import { db } from '../services/database.ts';
+import { usePlant } from '../contexts/PlantContext.tsx';
 import CameraScanner from './CameraScanner.tsx';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
@@ -33,6 +34,7 @@ interface BatchGroup {
 }
 
 const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentUser, onBulkAdjust, onRefresh }) => {
+  const { activePlant, activePlantInfo } = usePlant();
   const [searchTerm, setSearchTerm] = useState('');
   const [sessionAdjustments, setSessionAdjustments] = useState<Record<string, { newTotalQty: number, note: string, isInitial: boolean, refDate: string, requestId?: string }>>({});
   const [importedNewGroups, setImportedNewGroups] = useState<BatchGroup[]>([]);
@@ -56,7 +58,7 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
     const syncRequests = async () => {
       if (!isAdminOrSuper) return;
       try {
-        const requests = await db.getOpnameRequests(true);
+        const requests = await db.getOpnameRequests(true, activePlant || undefined);
         const pending = requests.filter(r => r.status === 'PENDING');
         
         if (pending.length > 0) {
@@ -82,7 +84,7 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
       }
     };
     syncRequests();
-  }, [isAdminOrSuper]);
+  }, [isAdminOrSuper, activePlant]);
 
   const baseBatchGroups = useMemo(() => {
     const groups: BatchGroup[] = [];
@@ -347,28 +349,9 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
             }
           } else if (adj.isInitial) {
             const startTs = new Date(adj.refDate).getTime();
-            const { count } = await supabase
-              .from('logs')
-              .select('id', { count: 'exact', head: true })
-              .eq('product_name', group.productName)
-              .gte('timestamp', startTs);
-            const totalLogs = count || 0;
-            const pageSize = 1000;
-            const numPages = Math.max(1, Math.ceil(totalLogs / pageSize));
-            let sumMutations = 0;
-            for (let i = 0; i < numPages; i++) {
-              const { data: logsInRange, error: logsErr } = await supabase
-                .from('logs')
-                .select('quantity_change')
-                .eq('product_name', group.productName)
-                .gte('timestamp', startTs)
-                .order('id', { ascending: true })
-                .range(i * pageSize, (i + 1) * pageSize - 1);
-              if (logsErr) throw logsErr;
-              sumMutations += (logsInRange || []).reduce((acc: number, l: any) => acc + (Number(l.quantity_change) || 0), 0);
-            }
+            const sumMutations = await db.getLogsSumSince(group.productName, startTs, activePlant || undefined);
             const calculatedInitial = adj.physical - sumMutations;
-            await db.updateInitialStock(group.productId, calculatedInitial);
+            await db.updateInitialStock(group.productId, calculatedInitial, activePlant || undefined);
           } else {
             const noteText = adj.note || `Audit ${adj.batchCode}`;
             if (group.items.length === 1) {
@@ -417,15 +400,15 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
         }
 
         for (const prod of newProductsToUpsert.values()) {
-          await db.upsertProduct(prod);
+          await db.upsertProduct(prod, activePlant || undefined);
         }
 
         if (newStockItemsToInsert.length > 0) {
-          await db.addStockItems(newStockItemsToInsert, false);
+          await db.addStockItems(newStockItemsToInsert, false, activePlant || undefined);
         }
 
         if (newImportLogs.length > 0) {
-          await db.addLogEntries(newImportLogs, false);
+          await db.addLogEntries(newImportLogs, false, activePlant || undefined);
         }
 
         if (adjustmentsToSubmit.length > 0) {
@@ -433,12 +416,12 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
         }
 
         if (legacyLogsToSubmit.length > 0) {
-          await db.addLogEntries(legacyLogsToSubmit, false);
+          await db.addLogEntries(legacyLogsToSubmit, false, activePlant || undefined);
         }
 
         if (requestIdsToApprove.length > 0) {
           for (const id of requestIdsToApprove) {
-            await db.updateOpnameStatus(id, 'APPROVED');
+            await db.updateOpnameStatus(id, 'APPROVED', activePlant || undefined);
           }
         }
 
@@ -460,7 +443,7 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
             isInitialStockAdjustment: adj.isInitial,
             referenceDate: adj.refDate,
             submittedBy: currentUser.username
-          });
+          }, activePlant || undefined);
         }
         if (onRefresh) await onRefresh();
         setSaveNotice({
@@ -518,7 +501,7 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Form Stock Opname');
     const todayStr = new Date().toISOString().split('T')[0];
-    XLSX.writeFile(wb, `Form_Stock_Opname_${todayStr}.xlsx`);
+    XLSX.writeFile(wb, `Form_Stock_Opname_${activePlant || 'PLANT'}_${todayStr}.xlsx`);
   };
 
   const parseImportedNumber = (raw: unknown): number | null => {
@@ -928,12 +911,12 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
 
     doc.setFontSize(9.5);
     doc.setTextColor(220, 38, 38);
-    doc.text('DRY WAREHOUSE MANAGEMENT SYSTEM', textCenterX, 20.5, { align: 'center' });
+    doc.text(`DRY WAREHOUSE MANAGEMENT SYSTEM - ${(activePlantInfo?.label || '').toUpperCase()}`, textCenterX, 20.5, { align: 'center' });
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Divisi Logistik & Gudang  |  Formulir Resmi Stock Opname Fisik', textCenterX, 25, { align: 'center' });
+    doc.text(`Divisi Logistik & Gudang  |  ${activePlantInfo?.label || '-'}  |  Formulir Resmi Stock Opname Fisik`, textCenterX, 25, { align: 'center' });
 
     // Garis ganda kop surat
     doc.setDrawColor(15, 23, 42);
@@ -1020,7 +1003,7 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
         doc.setFontSize(7.5);
         doc.setTextColor(148, 163, 184);
         doc.text(
-          `PT. Bounty Segar Indonesia - Dry Warehouse System`,
+          `PT. Bounty Segar Indonesia - Dry Warehouse System (${activePlantInfo?.label || '-'})`,
           margin,
           pageHeight - 8
         );
@@ -1063,7 +1046,7 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
       (doc as any).putTotalPages(totalPagesExp);
     }
 
-    doc.save(`Form_Stock_Opname_Rekap_${todayStr}.pdf`);
+    doc.save(`Form_Stock_Opname_Rekap_${activePlant || 'PLANT'}_${todayStr}.pdf`);
   };
 
   const handleDownloadDraftOpnamePDF = async () => {
@@ -1189,12 +1172,12 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
 
     doc.setFontSize(9.5);
     doc.setTextColor(220, 38, 38);
-    doc.text('DRY WAREHOUSE MANAGEMENT SYSTEM', textCenterX, 20.5, { align: 'center' });
+    doc.text(`DRY WAREHOUSE MANAGEMENT SYSTEM - ${(activePlantInfo?.label || '').toUpperCase()}`, textCenterX, 20.5, { align: 'center' });
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Laporan Hasil Pemeriksaan Stock Opname', textCenterX, 25, { align: 'center' });
+    doc.text(`Laporan Hasil Pemeriksaan Stock Opname  |  ${activePlantInfo?.label || '-'}`, textCenterX, 25, { align: 'center' });
 
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.7);
@@ -1264,7 +1247,7 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
       doc.setFontSize(7.5);
       doc.setTextColor(148, 163, 184);
       doc.text(
-        'PT. Bounty Segar Indonesia - Dry Warehouse System (Draft Stock Opname)',
+        `PT. Bounty Segar Indonesia - Dry Warehouse System • ${activePlantInfo?.label || '-'} (Draft Stock Opname)`,
         margin,
         pageHeight - 8
       );
@@ -1469,7 +1452,7 @@ const StockOpname: React.FC<StockOpnameProps> = ({ products, inventory, currentU
       (doc as any).putTotalPages(totalPagesExp);
     }
 
-    doc.save(`Laporan_Draft_Stock_Opname_${todayStr}.pdf`);
+    doc.save(`Laporan_Draft_Stock_Opname_${activePlant || 'PLANT'}_${todayStr}.pdf`);
   };
 
   return (

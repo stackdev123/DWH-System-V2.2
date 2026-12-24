@@ -1,6 +1,7 @@
 
 import React, { useState, useRef } from 'react';
 import { Product, StockItem, ItemStatus, LabelData } from '../types';
+import { usePlant } from '../contexts/PlantContext.tsx';
 import LabelPreview from './LabelPreview';
 import { Printer, Tag, RefreshCw, FileImage, FileCode, Settings, Zap, Printer as PrinterIcon, ChevronLeft } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
@@ -13,6 +14,7 @@ interface LabelGeneratorProps {
 }
 
 const LabelGenerator: React.FC<LabelGeneratorProps> = ({ products, stock, onAddStock }) => {
+  const { activePlant, activePlantInfo } = usePlant();
   const [selectedProductId, setSelectedProductId] = useState<string>(products[0]?.id || '');
   const [supplier, setSupplier] = useState<string>('');
   const [batchCode, setBatchCode] = useState<string>(''); 
@@ -85,12 +87,13 @@ const LabelGenerator: React.FC<LabelGeneratorProps> = ({ products, stock, onAddS
   const generateZPL = (item: StockItem) => {
     const prod = products.find(p => p.id === item.productId);
     const name = prod?.name || 'Unknown';
+    const plantTag = activePlant ? `[${activePlant}] ` : '';
     return `
 ^XA
 ^PW812
 ^LL568
 ^CI28
-^FO50,40^A0N,50,50^FB712,1,0,C^FD${name.toUpperCase()}^FS
+^FO50,40^A0N,50,50^FB712,1,0,C^FD${plantTag}${name.toUpperCase()}^FS
 ^FO50,100^A0N,30,30^FB712,1,0,C^FD(BATCH: ${item.batchCode?.toUpperCase()})^FS
 ^FO50,140^GB712,3,3^FS
 ^FO60,180^BQN,2,10^FDMM,A${item.uniqueId}^FS
@@ -99,7 +102,7 @@ const LabelGenerator: React.FC<LabelGeneratorProps> = ({ products, stock, onAddS
 ^FO350,290^A0N,30,30^FDDATE  : ${item.arrivalDate}^FS
 ^FO350,340^A0N,30,30^FDEXP   : ${item.expiryDate || 'NO EXPIRY'}^FS
 ^FO50,450^GB712,3,3^FS
-^FO50,470^A0N,30,30^FB712,1,0,C^FDVERIFIED SIGNATURE^FS
+^FO50,470^A0N,30,30^FB712,1,0,C^FDVERIFIED SIGNATURE (${activePlantInfo?.name?.toUpperCase() || ''})^FS
 ^FO306,540^GB200,1,1^FS
 ^XZ`.trim();
   };
@@ -208,7 +211,9 @@ const LabelGenerator: React.FC<LabelGeneratorProps> = ({ products, stock, onAddS
                 },
                 supplier: labelsToPrint.item.supplier, 
                 arrivalDate: labelsToPrint.item.arrivalDate, 
-                expiryDate: labelsToPrint.item.expiryDate
+                expiryDate: labelsToPrint.item.expiryDate,
+                plantCode: activePlant || undefined,
+                plantName: activePlantInfo?.name || undefined
               }} scale={1} />
             </div>
           </div>

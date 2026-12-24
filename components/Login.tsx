@@ -1,11 +1,11 @@
 
 import React, { useState, useRef } from 'react';
 import { db } from '../services/database';
-import { User } from '../types';
+import { PlantCode, User } from '../types';
 import { Lock, User as UserIcon, LogIn, RefreshCw, AlertCircle, Eye, EyeOff } from 'lucide-react';
 
 interface LoginProps {
-  onLoginSuccess: (user: User) => void;
+  onLoginSuccess: (user: User, allowedPlants: PlantCode[]) => void;
 }
 
 const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
@@ -27,8 +27,8 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
 
     try {
       const result = await db.login(username, password);
-      if (result.success && result.user) {
-        onLoginSuccess(result.user);
+      if (result.success && result.user && result.allowedPlants && result.allowedPlants.length > 0) {
+        onLoginSuccess(result.user, result.allowedPlants);
       } else {
         setError(result.message || "Username atau Password salah.");
       }

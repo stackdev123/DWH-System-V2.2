@@ -7,9 +7,29 @@ export enum ItemStatus {
   PENDING_APPROVAL = 'PENDING_APPROVAL'
 }
 
+export type PlantCode = 'PWK' | 'BDG';
+
 export interface User {
+  id?: string | number;
   username: string;
   role: 'SuperAdmin' | 'Admin' | 'AdminPPIC' | 'User' | 'UserMT' | 'UserGA' | 'UserHRGA' | 'Viewer';
+  plantAccess?: PlantCode[];
+}
+
+export interface UserPlantAccess {
+  id?: string | number;
+  userId: string | number;
+  plantCode: PlantCode;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ManagedUser {
+  id: string | number;
+  username: string;
+  role: User['role'];
+  plants: PlantCode[];
 }
 
 export interface Product {
@@ -119,4 +139,6 @@ export interface LabelData {
   supplier: string;
   arrivalDate: string;
   expiryDate: string;
+  plantCode?: PlantCode;
+  plantName?: string;
 }

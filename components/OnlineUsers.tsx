@@ -1,7 +1,9 @@
 
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../services/database';
-import { User as UserIcon, Wifi, RefreshCw } from 'lucide-react';
+import { getPresenceChannelName } from '../services/plantConfig.ts';
+import { usePlant } from '../contexts/PlantContext.tsx';
+import { User as UserIcon, Wifi } from 'lucide-react';
 import { User } from '../types';
 
 interface OnlineUsersProps {
@@ -9,11 +11,17 @@ interface OnlineUsersProps {
 }
 
 const OnlineUsers: React.FC<OnlineUsersProps> = ({ currentUser }) => {
+  const { activePlant, activePlantInfo } = usePlant();
   const [onlineUsers, setOnlineUsers] = useState<{username: string, role: string}[]>([]);
   const [showList, setShowList] = useState(false);
 
   useEffect(() => {
-    const channel = supabase.channel('online-presence', {
+    if (!activePlant) {
+      setOnlineUsers([]);
+      return;
+    }
+
+    const channel = supabase.channel(getPresenceChannelName(activePlant), {
       config: {
         presence: {
           key: currentUser.username,
@@ -45,15 +53,17 @@ const OnlineUsers: React.FC<OnlineUsersProps> = ({ currentUser }) => {
           await channel.track({
             username: currentUser.username,
             role: currentUser.role,
+            plantCode: activePlant,
             online_at: new Date().toISOString(),
           });
         }
       });
 
     return () => {
+      setOnlineUsers([]);
       channel.unsubscribe();
     };
-  }, [currentUser]);
+  }, [currentUser, activePlant]);
 
   return (
     <div className="relative">
@@ -68,7 +78,9 @@ const OnlineUsers: React.FC<OnlineUsersProps> = ({ currentUser }) => {
       {showList && (
         <div className="absolute right-0 mt-2 w-52 bg-white rounded-2xl shadow-2xl border border-slate-100 z-[200] overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
           <div className="p-3 bg-slate-50 border-b border-slate-100 flex justify-between items-center">
-            <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Active Personnel</span>
+            <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">
+              Online • {activePlantInfo?.name || activePlant || '-'}
+            </span>
           </div>
           <div className="max-h-60 overflow-y-auto p-2 space-y-1 custom-scrollbar">
             {onlineUsers.length > 0 ? onlineUsers.map(user => (
