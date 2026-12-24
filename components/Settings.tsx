@@ -97,7 +97,7 @@ const Settings: React.FC<SettingsProps> = ({
                     <div className="flex items-center gap-2 self-start md:self-auto bg-slate-100 px-3 py-1.5 rounded-full border border-slate-200">
                         <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                         <span className="text-[9px] font-black uppercase tracking-widest text-slate-600">
-                            Versi v2.1.4
+                            Versi v2.2.0
                         </span>
                     </div>
                 </div>

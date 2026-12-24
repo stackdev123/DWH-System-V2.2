@@ -1,41 +1,61 @@
 import React from 'react';
-import { Info, ShieldCheck, Tag, Box, Database, Smartphone, History, CheckCircle2 } from 'lucide-react';
+import { ShieldCheck, Tag, Box, Database, Smartphone, History, CheckCircle2, Building2 } from 'lucide-react';
 
 const About: React.FC = () => {
   const features = [
     {
+      icon: <Building2 className="text-blue-600" />,
+      title: "Dukungan Dua Lokasi Gudang",
+      desc: "Kelola operasional gudang Purwakarta dan Bandung secara terpisah dalam satu aplikasi."
+    },
+    {
       icon: <Tag className="text-red-500" />,
       title: "Pelacakan Unit Unik",
-      desc: "Pelacakan granular per batch/unit dengan identitas QR unik untuk setiap barang."
+      desc: "Pelacakan per batch dan unit menggunakan kode QR unik untuk setiap barang."
     },
     {
       icon: <ShieldCheck className="text-blue-500" />,
-      title: "Operasional Aman",
-      desc: "Alur kerja berbasis verifikasi untuk penyesuaian stok dan mutasi barang yang sensitif."
+      title: "Pengaturan Akses Pengguna",
+      desc: "SuperAdmin dapat mengatur akun, peran, dan lokasi gudang pengguna langsung dari aplikasi."
     },
     {
       icon: <Box className="text-amber-500" />,
       title: "Inventaris Pintar",
-      desc: "Pemantauan tingkat stok secara real-time dengan peringatan otomatis untuk stok menipis."
+      desc: "Pantau stok setiap saat lengkap dengan peringatan stok menipis dan kemudahan stock opname."
     },
     {
       icon: <Database className="text-purple-500" />,
-      title: "Data Terpusat",
-      desc: "Manajemen Master Data yang kokoh untuk memastikan konsistensi operasional gudang."
+      title: "Data Produk Seragam",
+      desc: "Daftar produk dipakai bersama untuk kedua gudang dengan jumlah stok tetap terpisah per lokasi."
     },
     {
       icon: <Smartphone className="text-slate-500" />,
-      title: "Pemindai Mobile",
-      desc: "Pemindai QR internal yang mendukung mode pemrosesan tunggal maupun batch (banyak sekaligus)."
+      title: "Nyaman di HP",
+      desc: "Pemindai QR langsung dari kamera dan bisa dipasang seperti aplikasi di layar utama."
     },
     {
       icon: <History className="text-emerald-500" />,
       title: "Laporan Akurat",
-      desc: "Fitur kartu stok dan rekap mutasi yang disinkronkan langsung dengan saldo inventaris."
+      desc: "Kartu stok, rekap mutasi, dan pantauan kedaluwarsa yang selalu sesuai dengan kondisi stok."
     }
   ];
 
   const updateLogs = [
+    {
+      version: "v2.2.0",
+      date: "Desember 2026",
+      items: [
+        "Penambahan dukungan dua lokasi gudang: Purwakarta dan Bandung dalam satu aplikasi",
+        "Kemudahan berpindah lokasi gudang langsung dari bagian atas layar sesuai hak akses pengguna",
+        "Daftar produk dipakai bersama untuk kedua gudang, sementara stok masing-masing lokasi tetap terpisah",
+        "Perubahan nama produk di Master Data otomatis ikut diperbarui pada stok dan riwayat transaksi",
+        "Penambahan menu Akses User agar SuperAdmin dapat menambah akun, mengatur peran, dan mengelola lokasi akses dengan mudah",
+        "Penyesuaian menu gudang Bandung tanpa fitur MT dan HRGA",
+        "Penambahan fitur import hasil stock opname sebagai draft sebelum disimpan, termasuk untuk barang baru",
+        "Penambahan opsi ubah stok awal khusus SuperAdmin dengan penyesuaian stok akhir otomatis",
+        "Pembaruan tampilan icon aplikasi dan browser"
+      ]
+    },
     {
       version: "v2.1.6",
       date: "25 September 2026",
@@ -82,7 +102,7 @@ const About: React.FC = () => {
       version: "v2.1.1",
       date: "Januari 2025",
       items: [
-        "Sistem Notifikasi Native Sistem HP (Pop-up Pop-up Sistem)",
+        "Sistem Notifikasi Native Sistem HP (Pop-up Sistem)",
         "Notifikasi Real-time Floating Toast In-App",
         "Peringatan Otomatis Stok Habis (Angka 0)",
         "Peringatan Stok Kritis (Dibawah Safety Stock)",
@@ -120,13 +140,17 @@ const About: React.FC = () => {
       <div className="bg-white p-10 rounded-[2.5rem] shadow-sm border border-slate-200 text-center relative overflow-hidden">
         <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-red-600/5 blur-[100px] rounded-full"></div>
         <div className="relative z-10">
-          <div className="w-24 h-24 bg-gradient-to-br from-red-600 to-red-800 text-white rounded-[2.5rem] flex items-center justify-center mx-auto shadow-2xl mb-8">
-            <Info size={44} />
+          <div className="w-24 h-24 rounded-[2rem] overflow-hidden mx-auto shadow-2xl mb-8 bg-white border border-slate-100 flex items-center justify-center p-1">
+            <img
+              src="/DWH-Chicky-512.png"
+              alt="Dry Warehouse System"
+              className="w-full h-full object-contain rounded-[1.75rem]"
+            />
           </div>
           <h1 className="text-3xl font-black text-slate-900 uppercase tracking-tighter">Dry Warehouse System</h1>
-          <p className="text-xs font-black text-red-600 uppercase tracking-[0.2em] mt-3 bg-red-50 px-6 py-1.5 rounded-full inline-block border border-red-100">Rilis v2.1.6</p>
+          <p className="text-xs font-black text-red-600 uppercase tracking-[0.2em] mt-3 bg-red-50 px-6 py-1.5 rounded-full inline-block border border-red-100">Rilis v2.2.0 • Multi-Plant</p>
           <div className="mt-8 max-w-2xl mx-auto text-slate-500 font-bold text-sm leading-relaxed uppercase tracking-wider">
-            Sistem manajemen gudang modern yang dioptimalkan untuk performa, akurasi stok, dan kemudahan operasional BOUNTY SEGAR INDONESIA.
+            Sistem manajemen gudang Multi-Plant (Purwakarta &amp; Bandung) yang dioptimalkan untuk performa, akurasi stok, dan kemudahan operasional BOUNTY SEGAR INDONESIA.
           </div>
         </div>
       </div>
@@ -158,9 +182,9 @@ const About: React.FC = () => {
               </div>
               <ul className="space-y-1.5">
                 {log.items.map((item, i) => (
-                  <li key={i} className="flex items-center gap-2 text-[10px] font-bold text-slate-600 uppercase tracking-tight">
-                    <CheckCircle2 size={12} className="text-emerald-500 shrink-0" />
-                    {item}
+                  <li key={i} className="flex items-start gap-2 text-[10px] font-bold text-slate-600 uppercase tracking-tight">
+                    <CheckCircle2 size={12} className="text-emerald-500 shrink-0 mt-0.5" />
+                    <span>{item}</span>
                   </li>
                 ))}
               </ul>
