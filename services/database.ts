@@ -855,6 +855,133 @@ export const db = {
     if (error) throw error;
   },
 
+  createManagedUser: async (
+    payload: {
+      username: string;
+      password: string;
+      role: User['role'];
+      plants: PlantCode[];
+    },
+    actingUser: User
+  ): Promise<ManagedUser> => {
+    if (actingUser.role !== 'SuperAdmin') {
+      throw new Error('Hanya SuperAdmin yang berwenang menambah user baru.');
+    }
+
+    const cleanUsername = (payload.username || '').trim();
+    const password = payload.password || '';
+    const validPlants = Array.from(new Set((payload.plants || []).filter(isValidPlantCode)));
+
+    if (!cleanUsername || cleanUsername.length < 3) {
+      throw new Error('Username minimal 3 karakter.');
+    }
+    if (!password || password.length < 4) {
+      throw new Error('Password minimal 4 karakter.');
+    }
+
+    const { data, error: rpcError } = await supabase.rpc(PLANT_RPCS.shared.createUser, {
+      p_acting_user_id: String(actingUser.id ?? ''),
+      p_username: cleanUsername,
+      p_password: password,
+      p_role: payload.role,
+      p_plant_codes: validPlants,
+    });
+
+    if (rpcError) {
+      if (isMissingRelationOrRpcError(rpcError)) {
+        throw new Error(
+          'Fungsi tambah user belum aktif di database. Jalankan SQL migration 09_superadmin_user_management.sql terlebih dahulu agar password tersimpan aman (bcrypt).'
+        );
+      }
+      throw rpcError;
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    return {
+      id: row?.id ?? cleanUsername,
+      username: row?.username ?? cleanUsername,
+      role: (row?.role ?? payload.role) as User['role'],
+      plants: validPlants,
+    };
+  },
+
+  updateManagedUserAccess: async (
+    targetUserId: string | number,
+    updates: {
+      role: User['role'];
+      plants: PlantCode[];
+      newPassword?: string;
+    },
+    actingUser: User
+  ): Promise<void> => {
+    if (actingUser.role !== 'SuperAdmin') {
+      throw new Error('Hanya SuperAdmin yang berwenang mengubah role atau akses user.');
+    }
+
+    const validPlants = Array.from(new Set((updates.plants || []).filter(isValidPlantCode)));
+    const cleanNewPassword = updates.newPassword ? updates.newPassword : null;
+
+    if (cleanNewPassword !== null && cleanNewPassword.length < 4) {
+      throw new Error('Password baru minimal 4 karakter.');
+    }
+
+    // 1. Prioritaskan RPC server-side (validasi SuperAdmin + bcrypt untuk password)
+    const { error: rpcError } = await supabase.rpc(PLANT_RPCS.shared.updateUserAccess, {
+      p_acting_user_id: String(actingUser.id ?? ''),
+      p_target_user_id: String(targetUserId),
+      p_role: updates.role,
+      p_plant_codes: validPlants,
+      p_new_password: cleanNewPassword,
+    });
+
+    if (!rpcError) return;
+    if (!isMissingRelationOrRpcError(rpcError)) {
+      throw rpcError;
+    }
+
+    // 2. Fallback aman HANYA untuk role & plant access (reset password tetap wajib RPC bcrypt)
+    if (cleanNewPassword !== null) {
+      throw new Error(
+        'Reset password membutuhkan fungsi database aman. Jalankan SQL migration 09_superadmin_user_management.sql terlebih dahulu.'
+      );
+    }
+
+    const { error: roleErr } = await supabase
+      .from(SHARED_TABLES.users)
+      .update({ role: updates.role })
+      .eq('id', targetUserId);
+    if (roleErr) throw roleErr;
+
+    await db.setUserPlantAccess(targetUserId, validPlants, actingUser);
+  },
+
+  deleteManagedUser: async (
+    targetUserId: string | number,
+    actingUser: User
+  ): Promise<void> => {
+    if (actingUser.role !== 'SuperAdmin') {
+      throw new Error('Hanya SuperAdmin yang berwenang menghapus user.');
+    }
+    if (String(targetUserId) === String(actingUser.id ?? '')) {
+      throw new Error('Anda tidak dapat menghapus akun Anda sendiri yang sedang aktif.');
+    }
+
+    const { error: rpcError } = await supabase.rpc(PLANT_RPCS.shared.deleteUser, {
+      p_acting_user_id: String(actingUser.id ?? ''),
+      p_target_user_id: String(targetUserId),
+    });
+
+    if (!rpcError) return;
+    if (!isMissingRelationOrRpcError(rpcError)) {
+      throw rpcError;
+    }
+
+    // Fallback hapus akses plant lalu akun user
+    await supabase.from(SHARED_TABLES.userPlantAccess).delete().eq('user_id', targetUserId);
+    const { error: delErr } = await supabase.from(SHARED_TABLES.users).delete().eq('id', targetUserId);
+    if (delErr) throw delErr;
+  },
+
   updatePresence: async (_username: string): Promise<void> => {
     // Pelacakan status online ditangani oleh Supabase Realtime Presence per plant
     return;

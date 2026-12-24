@@ -52,6 +52,9 @@ Jalankan file di folder `supabase/migrations/` **satu per satu secara berurutan*
    - Menyinkronkan item master katalog BDG yang belum ada di `products`/`simple_master_items` dengan saldo `0` (saldo PWK **tidak diubah**).
    - Membuat RPC atomik `dwh_rename_product_cascade(p_product_id, p_old_name, p_new_name)` sehingga perubahan nama produk di Master Data otomatis memperbarui `products`, `products_bdg`, `stock_items`, `stock_items_bdg`, `logs`, `logs_bdg`, `opname_requests`, dan `opname_requests_bdg` dalam 1 transaksi.
    - Memastikan `products` dan `simple_master_items` aktif pada publication `supabase_realtime`.
+9. **`09_superadmin_user_management.sql`** *(Manajemen User & Akses dari Frontend)*
+   - Membuat RPC server-side untuk SuperAdmin: `dwh_create_user`, `dwh_update_user_access` (role + akses plant + reset password bcrypt), dan `dwh_delete_user`.
+   - Seluruh operasi divalidasi hanya untuk role `SuperAdmin` dan password baru selalu dienkripsi menggunakan `pgcrypto` bcrypt.
 
 ---
 
@@ -60,9 +63,8 @@ Jalankan file di folder `supabase/migrations/` **satu per satu secara berurutan*
 Setelah migrasi selesai:
 
 1. Login ke aplikasi menggunakan akun **SuperAdmin** (otomatis masuk ke **Purwakarta** pada login pertama).
-2. Buka ikon **Pengaturan** di pojok kanan atas.
-3. Scroll ke bagian **Manajemen Akses Plant User (Khusus SuperAdmin)**.
-4. Centang checkbox **`Purwakarta`** dan/atau **`Bandung`** pada masing-masing user, lalu klik **Simpan**.
+2. Buka menu **`Akses User`** langsung di navigasi utama (atau ikon **Pengaturan** di pojok kanan atas).
+3. Di sana SuperAdmin dapat menambah user baru, mengubah role, mereset password, menghapus user, serta mencentang akses **`Purwakarta`** dan/atau **`Bandung`**, lalu klik **Simpan**.
    - 1 centang (`PWK` saja atau `BDG` saja) → user langsung masuk ke plant tersebut.
    - 2 centang (`PWK` dan `BDG`) → user melihat modal pilihan plant setelah login dan dropdown pindah plant di header.
    - 0 centang → akses aplikasi ditolak dengan pesan jelas.

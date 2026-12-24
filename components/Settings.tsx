@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { User, ManagedUser, PlantCode } from '../types.ts';
+import React, { useState } from 'react';
+import { User, PlantCode } from '../types.ts';
 import { db } from '../services/database.ts';
 import { usePlant } from '../contexts/PlantContext.tsx';
-import { PLANTS, VALID_PLANT_CODES, getPlantStorageKeys } from '../services/plantConfig.ts';
+import { getPlantStorageKeys } from '../services/plantConfig.ts';
+import UserAccessManager from './UserAccessManager.tsx';
 import {
     Sliders,
     Moon,
@@ -17,11 +18,7 @@ import {
     CheckCircle2,
     RefreshCw,
     Sparkles,
-    Building2,
-    Users,
-    Search,
-    Save,
-    AlertCircle
+    Building2
 } from 'lucide-react';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -49,100 +46,10 @@ const Settings: React.FC<SettingsProps> = ({
     const [clearingCache, setClearingCache] = useState(false);
     const [clearedNotice, setClearedNotice] = useState(false);
 
-    // SuperAdmin Plant Access Management state
     const isSuperAdmin = currentUser.role === 'SuperAdmin';
-    const [managedUsers, setManagedUsers] = useState<ManagedUser[]>([]);
-    const [draftAccess, setDraftAccess] = useState<Record<string, PlantCode[]>>({});
-    const [userSearch, setUserSearch] = useState('');
-    const [loadingUsers, setLoadingUsers] = useState(false);
-    const [savingUserId, setSavingUserId] = useState<string | null>(null);
-    const [accessNotice, setAccessNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
     // Periksa apakah peran pengguna memiliki akses Projection Stock
     const hasPpicAccess = currentUser.role === 'AdminPPIC' || currentUser.username.toLowerCase() === 'adminppic' || currentUser.role === 'SuperAdmin';
-
-    const loadManagedUsers = useCallback(async () => {
-        if (!isSuperAdmin) return;
-        setLoadingUsers(true);
-        setAccessNotice(null);
-        try {
-            const list = await db.getAllUsersWithPlantAccess();
-            setManagedUsers(list);
-            const nextDraft: Record<string, PlantCode[]> = {};
-            list.forEach(u => {
-                nextDraft[String(u.id)] = [...u.plants];
-            });
-            setDraftAccess(nextDraft);
-        } catch (err: any) {
-            setAccessNotice({
-                type: 'error',
-                text: err?.message || 'Gagal memuat daftar user dan akses plant.'
-            });
-        } finally {
-            setLoadingUsers(false);
-        }
-    }, [isSuperAdmin]);
-
-    useEffect(() => {
-        if (isSuperAdmin) {
-            loadManagedUsers();
-        }
-    }, [isSuperAdmin, loadManagedUsers]);
-
-    const toggleUserPlant = (userId: string | number, plant: PlantCode) => {
-        const key = String(userId);
-        setAccessNotice(null);
-        setDraftAccess(prev => {
-            const current = prev[key] || [];
-            const exists = current.includes(plant);
-            const updated = exists ? current.filter(p => p !== plant) : [...current, plant];
-            return { ...prev, [key]: updated };
-        });
-    };
-
-    const handleSaveUserPlantAccess = async (target: ManagedUser) => {
-        const key = String(target.id);
-        const nextPlants = draftAccess[key] || [];
-        const isSelf = String(target.id) === String(currentUser.id ?? currentUser.username);
-
-        if (isSelf && activePlant && !nextPlants.includes(activePlant)) {
-            const confirmed = window.confirm(
-                `Anda sedang mencabut akses ${PLANTS[activePlant].label} dari akun Anda sendiri. Anda akan dikeluarkan dari plant ini. Lanjutkan?`
-            );
-            if (!confirmed) return;
-        }
-
-        setSavingUserId(key);
-        setAccessNotice(null);
-        try {
-            await db.setUserPlantAccess(target.id, nextPlants, currentUser);
-            setManagedUsers(prev =>
-                prev.map(u => (String(u.id) === key ? { ...u, plants: [...nextPlants] } : u))
-            );
-            setAccessNotice({
-                type: 'success',
-                text: `Akses plant untuk ${target.username.toUpperCase()} berhasil diperbarui.`
-            });
-            if (isSelf && onOwnPlantAccessUpdated) {
-                onOwnPlantAccessUpdated(nextPlants);
-            }
-        } catch (err: any) {
-            setAccessNotice({
-                type: 'error',
-                text: err?.message || `Gagal menyimpan akses plant untuk ${target.username}.`
-            });
-        } finally {
-            setSavingUserId(null);
-        }
-    };
-
-    const filteredManagedUsers = useMemo(() => {
-        const q = userSearch.trim().toLowerCase();
-        if (!q) return managedUsers;
-        return managedUsers.filter(
-            u => u.username.toLowerCase().includes(q) || u.role.toLowerCase().includes(q)
-        );
-    }, [managedUsers, userSearch]);
 
     const handleClearCache = () => {
         const label = activePlantInfo?.label || 'plant aktif';
@@ -471,139 +378,13 @@ const Settings: React.FC<SettingsProps> = ({
                 </div>
             </div>
 
-            {/* 3B. MANAJEMEN AKSES PLANT USER (KHUSUS SUPERADMIN) */}
+            {/* 3B. MANAJEMEN AKSES & USER (KHUSUS SUPERADMIN) */}
             {isSuperAdmin && (
-                <div className="bg-white p-6 md:p-8 rounded-[2.5rem] shadow-sm border border-slate-200">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-                        <div className="flex items-center gap-3">
-                            <div className="p-2.5 bg-red-600/10 text-red-600 rounded-xl">
-                                <Users size={22} />
-                            </div>
-                            <div>
-                                <h2 className="text-sm md:text-base font-black text-slate-900 uppercase tracking-tight">
-                                    Manajemen Akses Plant User
-                                </h2>
-                                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mt-0.5">
-                                    Khusus SuperAdmin • Atur akses Purwakarta (PWK) dan Bandung (BDG) per akun
-                                </p>
-                            </div>
-                        </div>
-
-                        <button
-                            type="button"
-                            onClick={loadManagedUsers}
-                            disabled={loadingUsers}
-                            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 self-start sm:self-auto"
-                        >
-                            <RefreshCw size={13} className={loadingUsers ? 'animate-spin' : ''} />
-                            Muat Ulang
-                        </button>
-                    </div>
-
-                    <div className="relative mb-4">
-                        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
-                        <input
-                            type="text"
-                            placeholder="Cari username atau role..."
-                            value={userSearch}
-                            onChange={(e) => setUserSearch(e.target.value)}
-                            className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-red-500"
-                        />
-                    </div>
-
-                    {accessNotice && (
-                        <div className={`mb-4 p-3 rounded-xl border text-[10px] font-bold flex items-center gap-2 ${
-                            accessNotice.type === 'success'
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                                : 'bg-red-50 border-red-200 text-red-700'
-                        }`}>
-                            {accessNotice.type === 'success' ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
-                            <span>{accessNotice.text}</span>
-                        </div>
-                    )}
-
-                    {loadingUsers ? (
-                        <div className="py-10 flex items-center justify-center gap-2 text-slate-400 text-[10px] font-black uppercase tracking-widest">
-                            <RefreshCw size={16} className="animate-spin" />
-                            Memuat daftar user...
-                        </div>
-                    ) : (
-                        <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
-                            {filteredManagedUsers.map((u) => {
-                                const key = String(u.id);
-                                const draft = draftAccess[key] || [];
-                                const isDirty =
-                                    VALID_PLANT_CODES.some(code => draft.includes(code) !== u.plants.includes(code));
-                                const isSaving = savingUserId === key;
-
-                                return (
-                                    <div
-                                        key={key}
-                                        className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                                    >
-                                        <div className="min-w-0">
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-xs font-black text-slate-900 uppercase truncate">
-                                                    {u.username}
-                                                </span>
-                                                <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
-                                                    {u.role}
-                                                </span>
-                                            </div>
-                                            <span className="text-[9px] font-bold text-slate-400 block mt-0.5">
-                                                Akses saat ini:{' '}
-                                                {u.plants.length > 0
-                                                    ? u.plants.map(p => PLANTS[p].name).join(', ')
-                                                    : 'Belum ada akses'}
-                                            </span>
-                                        </div>
-
-                                        <div className="flex flex-wrap items-center gap-3 shrink-0">
-                                            {VALID_PLANT_CODES.map((code) => {
-                                                const checked = draft.includes(code);
-                                                return (
-                                                    <label
-                                                        key={code}
-                                                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border cursor-pointer text-[10px] font-black uppercase select-none transition-all ${
-                                                            checked
-                                                                ? (code === 'BDG'
-                                                                    ? 'bg-blue-50 border-blue-300 text-blue-800'
-                                                                    : 'bg-red-50 border-red-300 text-red-800')
-                                                                : 'bg-white border-slate-200 text-slate-500'
-                                                        }`}
-                                                    >
-                                                        <input
-                                                            type="checkbox"
-                                                            checked={checked}
-                                                            onChange={() => toggleUserPlant(u.id, code)}
-                                                            className="accent-slate-900 w-3.5 h-3.5"
-                                                        />
-                                                        <span>{PLANTS[code].name}</span>
-                                                    </label>
-                                                );
-                                            })}
-
-                                            <button
-                                                type="button"
-                                                disabled={!isDirty || isSaving}
-                                                onClick={() => handleSaveUserPlantAccess(u)}
-                                                className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white rounded-xl text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
-                                            >
-                                                {isSaving ? <RefreshCw size={12} className="animate-spin" /> : <Save size={12} />}
-                                                Simpan
-                                            </button>
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                            {filteredManagedUsers.length === 0 && (
-                                <div className="py-8 text-center text-xs font-bold text-slate-400">
-                                    Tidak ada user yang cocok.
-                                </div>
-                            )}
-                        </div>
-                    )}
-                </div>
+                <UserAccessManager
+                    currentUser={currentUser}
+                    onOwnPlantAccessUpdated={onOwnPlantAccessUpdated}
+                    compact
+                />
             )}
 
             {/* 4. PENYIMPANAN LOKAL & SINKRONISASI */}

@@ -23,6 +23,7 @@ import Dashboard from './components/Dashboard.tsx';
 import SimpleInventoryModule from './components/SimpleInventoryModule.tsx';
 import OnlineUsers from './components/OnlineUsers.tsx';
 import SettingsComponent, { ThemeMode } from './components/Settings.tsx';
+import UserAccessManager from './components/UserAccessManager.tsx';
 import {
   ArrowLeftRight,
   Package,
@@ -43,7 +44,8 @@ import {
   X,
   Building2,
   ChevronDown,
-  Check
+  Check,
+  ShieldCheck
 } from 'lucide-react';
 
 const SESSION_KEY = 'dwh_bsi_session';
@@ -974,6 +976,9 @@ export const App: React.FC = () => {
     if (isFullAccess || currentUser.role === 'UserGA' || currentUser.role === 'UserHRGA') {
       items.push({ id: 'hrga', label: 'HRGA', icon: <Briefcase size={16} /> });
     }
+    if (currentUser.role === 'SuperAdmin') {
+      items.push({ id: 'access', label: 'Akses User', icon: <ShieldCheck size={16} /> });
+    }
     items.push({ id: 'about', label: 'Tentang', icon: <Info size={16} /> });
     return items;
   }, [currentUser]);
@@ -1221,6 +1226,12 @@ export const App: React.FC = () => {
               {activeTab === 'history' && <History logs={logs} products={products} stock={stock} currentUser={currentUser} onRefresh={() => loadAllData(true, true, activePlant)} onAdjust={handleAdjustment} />}
               {activeTab === 'mt' && <SimpleInventoryModule module="MT" currentUser={currentUser} />}
               {activeTab === 'hrga' && <SimpleInventoryModule module="GA" currentUser={currentUser} />}
+              {activeTab === 'access' && currentUser.role === 'SuperAdmin' && (
+                <UserAccessManager
+                  currentUser={currentUser}
+                  onOwnPlantAccessUpdated={handleOwnPlantAccessUpdated}
+                />
+              )}
               {activeTab === 'about' && <About />}
               {activeTab === 'settings' && (
                 <SettingsComponent
@@ -1237,11 +1248,11 @@ export const App: React.FC = () => {
           )}
         </main>
 
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 px-1 py-1 flex justify-around items-center z-[100] shadow-[0_-4px_10px_rgba(0,0,0,0.05)]">
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 px-1 py-1 flex items-center overflow-x-auto no-scrollbar gap-0.5 z-[100] shadow-[0_-4px_10px_rgba(0,0,0,0.05)]">
           {navItems.map(item => (
-            <button key={item.id} onClick={() => setActiveTab(item.id)} className={`flex flex-col items-center gap-1 p-2 rounded-xl transition-all ${activeTab === item.id ? 'text-red-600' : 'text-slate-400'}`}>
+            <button key={item.id} onClick={() => setActiveTab(item.id)} className={`flex-1 min-w-[56px] flex flex-col items-center gap-1 p-2 rounded-xl transition-all shrink-0 ${activeTab === item.id ? 'text-red-600' : 'text-slate-400'}`}>
               {item.icon}
-              <span className="text-[7px] font-black uppercase tracking-tighter text-center">{item.label}</span>
+              <span className="text-[7px] font-black uppercase tracking-tighter text-center whitespace-nowrap">{item.label}</span>
             </button>
           ))}
         </nav>
