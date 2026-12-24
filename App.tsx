@@ -60,9 +60,9 @@ interface StockNotification {
   timestamp: number;
 }
 
-const getInitialTabForRole = (role: User['role']): string => {
-  if (role === 'UserMT') return 'mt';
-  if (role === 'UserGA' || role === 'UserHRGA') return 'hrga';
+const getInitialTabForRole = (role: User['role'], plant?: PlantCode | null): string => {
+  if (role === 'UserMT') return plant === 'BDG' ? 'about' : 'mt';
+  if (role === 'UserGA' || role === 'UserHRGA') return plant === 'BDG' ? 'about' : 'hrga';
   return 'dashboard';
 };
 
@@ -308,7 +308,7 @@ export const App: React.FC = () => {
             localStorage.setItem(getLastSelectedPlantKey(currentUser.id), single);
           } catch { }
           setActivePlant(single);
-          setActiveTab(getInitialTabForRole(currentUser.role));
+          setActiveTab(getInitialTabForRole(currentUser.role, single));
         } else {
           // Restore last selected plant per user only if still permitted
           let savedPlant: string | null = null;
@@ -318,7 +318,7 @@ export const App: React.FC = () => {
           if (isValidPlantCode(savedPlant) && res.plants.includes(savedPlant)) {
             db.setActiveContext(currentUser.id, currentUser.role, res.plants, savedPlant);
             setActivePlant(savedPlant);
-            setActiveTab(getInitialTabForRole(currentUser.role));
+            setActiveTab(getInitialTabForRole(currentUser.role, savedPlant));
           } else {
             db.setActiveContext(currentUser.id, currentUser.role, res.plants, null);
             setActivePlant(null);
@@ -532,48 +532,44 @@ export const App: React.FC = () => {
           }
           scheduleDebouncedRefresh();
         }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: tables.simpleTransactions },
-        () => {
-          if (epoch !== requestEpochRef.current) return;
-          db.invalidateSimpleTxCache(undefined, currentPlant);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: tables.simpleMasterItems },
-        () => {
-          if (epoch !== requestEpochRef.current) return;
-          db.invalidateSimpleTxCache(undefined, currentPlant);
-        }
       );
 
-    // Saat berada di plant non-PWK (BDG), dengarkan HANYA perubahan katalog bersama
-    // (products & simple_master_items) agar penambahan/rename master ikut tersinkron realtime.
-    // Jangan pernah mendengarkan stock_items, logs, atau simple_transactions milik PWK!
-    if (currentPlant !== 'PWK') {
+    // Fitur MT & HRGA hanya aktif untuk Purwakarta (PWK), tidak digunakan di Bandung (BDG)
+    if (currentPlant !== 'BDG') {
       channel
         .on(
           'postgres_changes',
-          { event: '*', schema: 'public', table: SHARED_CATALOG_TABLES.products },
+          { event: '*', schema: 'public', table: tables.simpleTransactions },
           () => {
             if (epoch !== requestEpochRef.current) return;
-            db.invalidateProductsCache(currentPlant);
-            db.invalidateStockCache(currentPlant);
-            db.invalidateLogsCache(currentPlant);
-            scheduleDebouncedRefresh();
+            db.invalidateSimpleTxCache(undefined, currentPlant);
           }
         )
         .on(
           'postgres_changes',
-          { event: '*', schema: 'public', table: SHARED_CATALOG_TABLES.simpleMasterItems },
+          { event: '*', schema: 'public', table: tables.simpleMasterItems },
           () => {
             if (epoch !== requestEpochRef.current) return;
             db.invalidateSimpleTxCache(undefined, currentPlant);
           }
         );
+    }
+
+    // Saat berada di plant non-PWK (BDG), dengarkan HANYA perubahan katalog bersama
+    // (products) agar penambahan/rename master ikut tersinkron realtime.
+    // Jangan pernah mendengarkan stock_items atau logs milik PWK!
+    if (currentPlant !== 'PWK') {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: SHARED_CATALOG_TABLES.products },
+        () => {
+          if (epoch !== requestEpochRef.current) return;
+          db.invalidateProductsCache(currentPlant);
+          db.invalidateStockCache(currentPlant);
+          db.invalidateLogsCache(currentPlant);
+          scheduleDebouncedRefresh();
+        }
+      );
     }
 
     channel.subscribe();
@@ -667,7 +663,7 @@ export const App: React.FC = () => {
     localStorage.setItem(SESSION_KEY, JSON.stringify(sessionData));
     setCurrentUser(user);
     setAllowedPlants(userAllowedPlants);
-    setActiveTab(getInitialTabForRole(user.role));
+    setActiveTab(getInitialTabForRole(user.role, userAllowedPlants.length === 1 ? userAllowedPlants[0] : null));
 
     if (userAllowedPlants.length === 1) {
       const single = userAllowedPlants[0];
@@ -709,7 +705,7 @@ export const App: React.FC = () => {
         localStorage.setItem(getLastSelectedPlantKey(currentUser.id ?? currentUser.username), plant);
       } catch { }
       setIsLoading(true);
-      setActiveTab(getInitialTabForRole(currentUser.role));
+      setActiveTab(getInitialTabForRole(currentUser.role, plant));
       setActivePlant(plant);
     } catch (err: any) {
       setPlantAccessError(err?.message || 'Gagal membuka plant.');
@@ -748,6 +744,11 @@ export const App: React.FC = () => {
         localStorage.setItem(getLastSelectedPlantKey(currentUser.id ?? currentUser.username), target);
       } catch { }
       setIsLoading(true);
+      setActiveTab(prev =>
+        target === 'BDG' && (prev === 'mt' || prev === 'hrga')
+          ? getInitialTabForRole(currentUser.role, target)
+          : prev
+      );
       setActivePlant(target);
     } catch (err: any) {
       alert(`Gagal berpindah plant: ${err?.message || 'Koneksi database terganggu'}`);
@@ -970,10 +971,10 @@ export const App: React.FC = () => {
     if (isFullAccess || isViewer) {
       items.push({ id: 'history', label: 'Laporan', icon: <HistoryIcon size={16} /> });
     }
-    if (isFullAccess || currentUser.role === 'UserMT') {
+    if (activePlant !== 'BDG' && (isFullAccess || currentUser.role === 'UserMT')) {
       items.push({ id: 'mt', label: 'MT', icon: <Settings size={16} /> });
     }
-    if (isFullAccess || currentUser.role === 'UserGA' || currentUser.role === 'UserHRGA') {
+    if (activePlant !== 'BDG' && (isFullAccess || currentUser.role === 'UserGA' || currentUser.role === 'UserHRGA')) {
       items.push({ id: 'hrga', label: 'HRGA', icon: <Briefcase size={16} /> });
     }
     if (currentUser.role === 'SuperAdmin') {
@@ -981,7 +982,7 @@ export const App: React.FC = () => {
     }
     items.push({ id: 'about', label: 'Tentang', icon: <Info size={16} /> });
     return items;
-  }, [currentUser]);
+  }, [currentUser, activePlant]);
 
   // 1. Not logged in
   if (!currentUser) {
@@ -1224,8 +1225,8 @@ export const App: React.FC = () => {
               {activeTab === 'sticker' && <LabelGenerator products={products} stock={stock} onAddStock={handleRegisterStock} />}
               {activeTab === 'transactions' && <Transactions products={products} stock={stock} onInbound={handleInbound} onOutbound={handleOutbound} onRefresh={() => loadAllData(true, true, activePlant)} />}
               {activeTab === 'history' && <History logs={logs} products={products} stock={stock} currentUser={currentUser} onRefresh={() => loadAllData(true, true, activePlant)} onAdjust={handleAdjustment} />}
-              {activeTab === 'mt' && <SimpleInventoryModule module="MT" currentUser={currentUser} />}
-              {activeTab === 'hrga' && <SimpleInventoryModule module="GA" currentUser={currentUser} />}
+              {activeTab === 'mt' && activePlant !== 'BDG' && <SimpleInventoryModule module="MT" currentUser={currentUser} />}
+              {activeTab === 'hrga' && activePlant !== 'BDG' && <SimpleInventoryModule module="GA" currentUser={currentUser} />}
               {activeTab === 'access' && currentUser.role === 'SuperAdmin' && (
                 <UserAccessManager
                   currentUser={currentUser}

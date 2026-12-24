@@ -23,7 +23,7 @@ export default defineConfig(({ mode }) => {
           workbox: {
             maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           },
-          includeAssets: ['favicon.ico', 'Bounty Segar Glossy Emblem.png'],
+          includeAssets: ['Chicky.ico', 'DWH-Chicky-512.png'],
           manifest: {
             name: 'Dry Warehouse System BSI',
             short_name: 'DWH-BSI',
@@ -33,20 +33,21 @@ export default defineConfig(({ mode }) => {
             display: 'standalone',
             icons: [
               {
-                src: 'Bounty Segar Glossy Emblem.png',
+                src: 'DWH-Chicky-512.png',
                 sizes: '192x192',
                 type: 'image/png'
               },
               {
-                src: 'Bounty Segar Glossy Emblem.png',
-                sizes: '512x512',
-                type: 'image/png'
-              },
-              {
-                src: 'Bounty Segar Glossy Emblem.png',
+                src: 'DWH-Chicky-512.png',
                 sizes: '512x512',
                 type: 'image/png',
-                purpose: 'any maskable'
+                purpose: 'any'
+              },
+              {
+                src: 'DWH-Chicky-512.png',
+                sizes: '512x512',
+                type: 'image/png',
+                purpose: 'maskable'
               }
             ]
           }
